@@ -470,3 +470,101 @@ func TestMigrateAddsNewDevices(t *testing.T) {
 		s.Close()
 	}
 }
+
+func sumVersions(vs []store.VersionStat) store.Stats {
+	var s store.Stats
+	for _, v := range vs {
+		s.DAU += v.DAU
+		s.WAU += v.WAU
+		s.MAU += v.MAU
+		s.Total += v.Total
+		s.NewDevices += v.NewDevices
+	}
+	return s
+}
+
+func TestVersionBreakdown(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	const today = "2026-03-31"
+	// u1: first seen 40 days ago on 1.0, upgraded today to 1.1 -> counted as 1.1.
+	// u2: today, new, 1.1 android.
+	// u3: 3 days ago 1.0 windows, then a heartbeat without version -> stays 1.0.
+	// u4: 20 days ago, no version ever (MAU only).
+	// u5: 40 days ago 1.0 (total only).
+	// other app never leaks in.
+	hbMeta(t, s, "app", "u1", "2026-02-19", "1.0", "windows")
+	hbMeta(t, s, "app", "u1", today, "1.1", "windows")
+	hbMeta(t, s, "app", "u2", today, "1.1", "android")
+	hbMeta(t, s, "app", "u3", "2026-03-28", "1.0", "windows")
+	hbMeta(t, s, "app", "u3", "2026-03-29", "", "")
+	hbMeta(t, s, "app", "u4", "2026-03-11", "", "windows")
+	hbMeta(t, s, "app", "u5", "2026-02-19", "1.0", "")
+	hbMeta(t, s, "other", "u1", today, "9.9", "windows")
+
+	vers, err := s.VersionBreakdown(ctx, "app", today, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.VersionStat{
+		{Version: "1.0", DAU: 0, WAU: 1, MAU: 1, Total: 2, NewDevices: 0},
+		{Version: "1.1", DAU: 2, WAU: 2, MAU: 2, Total: 2, NewDevices: 1},
+		{Version: "", DAU: 0, WAU: 0, MAU: 1, Total: 1, NewDevices: 0},
+	}
+	if len(vers) != len(want) {
+		t.Fatalf("versions: %+v", vers)
+	}
+	for i := range want {
+		if vers[i] != want[i] {
+			t.Fatalf("versions[%d]: got %+v want %+v", i, vers[i], want[i])
+		}
+	}
+	st, err := s.Stats(ctx, "app", today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sumVersions(vers)
+	if sum.DAU != st.DAU || sum.WAU != st.WAU || sum.MAU != st.MAU || sum.Total != st.Total || sum.NewDevices != st.NewDevices {
+		t.Fatalf("sum %+v != stats %+v", sum, st)
+	}
+
+	for _, plat := range []string{"windows", "android", "", "linux"} {
+		vers, err := s.VersionBreakdown(ctx, "app", today, plat, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := s.StatsByPlatform(ctx, "app", today, plat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sumVersions(vers)
+		if sum.DAU != st.DAU || sum.WAU != st.WAU || sum.MAU != st.MAU || sum.Total != st.Total || sum.NewDevices != st.NewDevices {
+			t.Fatalf("platform %q: sum %+v != stats %+v", plat, sum, st)
+		}
+	}
+	win, _ := s.VersionBreakdown(ctx, "app", today, "windows", true)
+	wantWin := []store.VersionStat{
+		{Version: "", DAU: 0, WAU: 0, MAU: 1, Total: 1, NewDevices: 0},
+		{Version: "1.0", DAU: 0, WAU: 1, MAU: 1, Total: 1, NewDevices: 0},
+		{Version: "1.1", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 0},
+	}
+	if len(win) != len(wantWin) {
+		t.Fatalf("windows versions: %+v", win)
+	}
+	for i := range wantWin {
+		if win[i] != wantWin[i] {
+			t.Fatalf("windows versions[%d]: got %+v want %+v", i, win[i], wantWin[i])
+		}
+	}
+	empty, _ := s.VersionBreakdown(ctx, "app", today, "", true)
+	if len(empty) != 1 || empty[0] != (store.VersionStat{Version: "1.0", Total: 1}) {
+		t.Fatalf("empty-platform versions: %+v", empty)
+	}
+	none, _ := s.VersionBreakdown(ctx, "app", today, "linux", true)
+	if none == nil || len(none) != 0 {
+		t.Fatalf("linux versions should be empty slice: %#v", none)
+	}
+	if _, err := s.VersionBreakdown(ctx, "app", "bad", "", false); err == nil {
+		t.Fatal("expected bad day error")
+	}
+}

@@ -46,6 +46,20 @@ type PlatformStat struct {
 	NewDevices int64 `json:"new_devices"`
 }
 
+// VersionStat is the active-device snapshot for one stored version string of
+// an app on one day. Version is each device's latest non-empty reported
+// version (devices.version), not the version at first sight or at activity
+// time; "" means the device never reported one.
+type VersionStat struct {
+	Version string `json:"version"`
+	DAU     int64  `json:"dau"`
+	WAU     int64  `json:"wau"`
+	MAU     int64  `json:"mau"`
+	Total   int64  `json:"total"`
+	// NewDevices is the number of devices of this version first seen on the day.
+	NewDevices int64 `json:"new_devices"`
+}
+
 // Store persists heartbeats and aggregates.
 type Store interface {
 	// RecordHeartbeat upserts the device and marks it active on the heartbeat's day.
@@ -58,6 +72,11 @@ type Store interface {
 	// PlatformBreakdown returns per-platform stats for appID as of day,
 	// ordered by total descending, then platform ascending.
 	PlatformBreakdown(ctx context.Context, appID, day string) ([]PlatformStat, error)
+	// VersionBreakdown returns per-version stats for appID as of day, using the
+	// same device sets as Stats (or StatsByPlatform when filtered is true, with
+	// platform matched exactly, including ""). Per-metric sums equal the
+	// corresponding Stats fields. Ordered by total descending, then version.
+	VersionBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]VersionStat, error)
 	// Rollup computes stats for appID on day and saves them as the daily
 	// summary (overall and per-platform).
 	Rollup(ctx context.Context, appID, day string) (Stats, error)

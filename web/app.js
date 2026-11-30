@@ -41,6 +41,7 @@ const state = {
   keyless: false, // server has no admin key configured
   platform: null, // null = all platforms; string (possibly "") = filter
   platforms: [],
+  stats: null, // last /v1/stats response (for the version detail dialog)
 };
 
 // ---------- persistence ----------
@@ -271,6 +272,125 @@ function queryParams(extra = {}) {
   return params;
 }
 
+// ---------- version detail dialog ----------
+// Each chart's 详情 explains the chart's current (live) value: today for
+// DAU / 总设备 / 每日新增, the rolling 7 / 30 days ending today for WAU / MAU.
+// Counts come from /v1/stats `versions`, which follows the platform filter.
+const METRIC_DETAIL = {
+  dau: { title: "今日日活 · 版本分布", color: "var(--s-dau)", scope: (d) => `今天（UTC ${d}）上报过的设备` },
+  wau: {
+    title: "当前周活（最近 7 天）· 版本分布",
+    color: "var(--s-wau)",
+    scope: (d) => `UTC ${shiftDay(d, -6)} 至 ${d} 上报过的设备（7 日去重），即周活图本周的实时点，不是过去某一周的快照`,
+  },
+  mau: {
+    title: "当前月活（最近 30 天）· 版本分布",
+    color: "var(--s-mau)",
+    scope: (d) => `UTC ${shiftDay(d, -29)} 至 ${d} 上报过的设备（30 日去重），即月活图本月的实时点，不是过去某个月的快照`,
+  },
+  total: { title: "总设备 · 版本分布", color: "var(--s-total)", scope: (d) => `截至今天（UTC ${d}）所有出现过的设备` },
+  new_devices: { title: "今日新增 · 版本分布", color: "var(--s-new)", scope: (d) => `今天（UTC ${d}）第一次上报的设备` },
+};
+
+let dialogOpener = null;
+
+function shiftDay(day, delta) {
+  const t = Date.parse(`${day}T00:00:00Z`);
+  if (Number.isNaN(t)) return day;
+  return new Date(t + delta * 86400000).toISOString().slice(0, 10);
+}
+
+function versionLabel(v) {
+  return v === "" ? "未填写" : v;
+}
+
+function renderVersionDialog(metric) {
+  const meta = METRIC_DETAIL[metric];
+  const dlg = $("version-dialog");
+  const list = $("version-list");
+  dlg.dataset.metric = metric;
+  $("version-dialog-title").textContent = meta.title;
+  list.replaceChildren();
+  const note = (text, cls = "muted") => {
+    const p = document.createElement("p");
+    p.className = `notice ${cls}`;
+    p.textContent = text;
+    list.appendChild(p);
+  };
+  const st = state.stats;
+  const platformNote = state.platform === null ? "全部平台" : `平台：${platformLabel(state.platform)}`;
+  if (!st) {
+    $("version-dialog-sub").textContent = platformNote;
+    note("暂无统计数据，请先刷新。");
+    return;
+  }
+  const total = st[metric] ?? 0;
+  $("version-dialog-sub").textContent = `${meta.scope(st.day || utcToday())} · ${platformNote} · 共 ${fmt.format(total)} 台`;
+  if (!Array.isArray(st.versions)) {
+    note("当前服务端版本较旧，不提供版本分布。请升级 superlight-uma 后端后再试。", "error");
+    return;
+  }
+  const rows = st.versions
+    .map((v) => ({ version: String(v.version ?? ""), n: Number(v[metric] ?? 0) }))
+    .filter((v) => v.n > 0)
+    .sort((a, b) => b.n - a.n || a.version.localeCompare(b.version, undefined, { numeric: true }));
+  if (!rows.length) {
+    note("这个范围内没有设备。");
+    return;
+  }
+  const max = Math.max(...rows.map((r) => r.n), 1);
+  const sum = rows.reduce((acc, r) => acc + r.n, 0);
+  for (const r of rows) {
+    const row = document.createElement("div");
+    row.className = r.version === "" ? "version-row unset" : "version-row";
+    row.style.setProperty("--c", meta.color);
+    const head = document.createElement("span");
+    head.className = "platform-row-head";
+    const name = document.createElement("span");
+    name.className = "platform-name";
+    name.textContent = versionLabel(r.version);
+    const count = document.createElement("span");
+    count.className = "platform-total";
+    const pct = total > 0 ? Math.round((r.n / total) * 1000) / 10 : 0;
+    count.textContent = `${fmt.format(r.n)} 台 · ${pct}%`;
+    head.append(name, count);
+    const bar = document.createElement("span");
+    bar.className = "platform-bar";
+    const fill = document.createElement("i");
+    fill.style.width = `${(r.n / max) * 100}%`;
+    bar.appendChild(fill);
+    row.append(head, bar);
+    list.appendChild(row);
+  }
+  const foot = document.createElement("div");
+  foot.className = "version-sum";
+  const label = document.createElement("span");
+  label.textContent = `合计（${rows.length} 个版本）`;
+  const value = document.createElement("span");
+  value.textContent = `${fmt.format(sum)} 台`;
+  foot.append(label, value);
+  list.appendChild(foot);
+  if (sum !== total) note(`版本合计 ${fmt.format(sum)} 与当前数值 ${fmt.format(total)} 不一致，请刷新后再看。`, "error");
+}
+
+function openVersionDialog(metric, opener) {
+  const dlg = $("version-dialog");
+  dialogOpener = opener || null;
+  renderVersionDialog(metric);
+  if (typeof dlg.showModal === "function") {
+    if (!dlg.open) dlg.showModal();
+  } else {
+    dlg.setAttribute("open", ""); // very old browsers: no backdrop, still readable
+  }
+  $("version-dialog-close").focus();
+}
+
+function closeVersionDialog() {
+  const dlg = $("version-dialog");
+  if (typeof dlg.close === "function" && dlg.open) dlg.close();
+  else dlg.removeAttribute("open");
+}
+
 // ---------- data ----------
 async function loadApps() {
   try {
@@ -303,6 +423,7 @@ async function refresh() {
       api("/v1/stats/history", queryParams({ days: historyRangeDays(today) })),
     ]);
     if (seq !== state.seq) return;
+    state.stats = stats || null;
     state.platforms = Array.isArray(stats?.platforms) ? stats.platforms : [];
     syncPlatformSelect();
     renderCards(stats);
@@ -312,6 +433,7 @@ async function refresh() {
     state.rows = built.daily;
     drawCharts();
     renderTable(state.rows);
+    if ($("version-dialog").open) renderVersionDialog($("version-dialog").dataset.metric);
     const platformNote = state.platform === null ? "全部平台" : platformLabel(state.platform);
     $("footer").textContent = `数据来源 ${state.base} · 应用 ${state.app} · ${platformNote} · 更新于 ${new Date().toLocaleString("zh-CN")}`;
   } catch (e) {
@@ -324,6 +446,7 @@ async function refresh() {
       return;
     }
     renderCards(null);
+    state.stats = null;
     state.platforms = [];
     syncPlatformSelect();
     renderPlatforms();
@@ -387,6 +510,8 @@ $("logout-btn").addEventListener("click", () => {
   state.series = { daily: [], wau: [], mau: [] };
   state.platform = null;
   state.platforms = [];
+  state.stats = null;
+  closeVersionDialog();
   renderCards(null);
   syncPlatformSelect();
   renderPlatforms();
@@ -411,6 +536,20 @@ $("platform-select").addEventListener("change", () => {
   else if (v === EMPTY_PLATFORM) state.platform = "";
   else state.platform = v;
   refresh();
+});
+
+for (const btn of document.querySelectorAll(".detail-btn[data-metric]")) {
+  btn.addEventListener("click", () => openVersionDialog(btn.dataset.metric, btn));
+}
+$("version-dialog-close").addEventListener("click", closeVersionDialog);
+// Click on the backdrop (the <dialog> itself, outside the card) closes it. Esc is native.
+$("version-dialog").addEventListener("click", (ev) => {
+  if (ev.target === ev.currentTarget) closeVersionDialog();
+});
+$("version-dialog").addEventListener("close", () => {
+  const opener = dialogOpener;
+  dialogOpener = null;
+  if (opener && document.contains(opener)) opener.focus();
 });
 
 let resizeTimer;

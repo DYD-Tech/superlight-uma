@@ -119,7 +119,11 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 
 type statsResponse struct {
 	store.Stats
+	// Platforms is always unfiltered (all platforms), so the panel can list them.
 	Platforms []store.PlatformStat `json:"platforms"`
+	// Versions follows the platform filter, so each column sums to the
+	// matching top-level metric.
+	Versions []store.VersionStat `json:"versions"`
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -155,7 +159,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if plats == nil {
 		plats = []store.PlatformStat{}
 	}
-	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats})
+	vers, err := s.store.VersionBreakdown(r.Context(), app, day, platform, filtered)
+	if err != nil {
+		s.log.Error("version breakdown", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if vers == nil {
+		vers = []store.VersionStat{}
+	}
+	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers})
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {

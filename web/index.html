@@ -83,35 +83,50 @@
       <section class="charts" aria-label="趋势">
         <section class="panel">
           <div class="panel-head chart-head">
-            <h2>日活 DAU</h2>
+            <div class="chart-title">
+              <h2>日活 DAU</h2>
+              <button type="button" class="detail-btn" data-metric="dau" aria-haspopup="dialog" aria-controls="version-dialog">详情</button>
+            </div>
             <p class="muted small-text">每天 · 最近 30 天（UTC）</p>
           </div>
           <div class="chart" id="chart-dau" aria-label="日活趋势"></div>
         </section>
         <section class="panel">
           <div class="panel-head chart-head">
-            <h2>周活 WAU</h2>
+            <div class="chart-title">
+              <h2>周活 WAU</h2>
+              <button type="button" class="detail-btn" data-metric="wau" aria-haspopup="dialog" aria-controls="version-dialog">详情</button>
+            </div>
             <p class="muted small-text">ISO 周（周一至周日）· 最近 12 周。取该周日的 7 日去重快照，本周为实时值。</p>
           </div>
           <div class="chart" id="chart-wau" aria-label="周活趋势"></div>
         </section>
         <section class="panel">
           <div class="panel-head chart-head">
-            <h2>月活 MAU</h2>
+            <div class="chart-title">
+              <h2>月活 MAU</h2>
+              <button type="button" class="detail-btn" data-metric="mau" aria-haspopup="dialog" aria-controls="version-dialog">详情</button>
+            </div>
             <p class="muted small-text">自然月 · 最近 12 个月。取月末的 30 日去重快照，本月为实时值。</p>
           </div>
           <div class="chart" id="chart-mau" aria-label="月活趋势"></div>
         </section>
         <section class="panel">
           <div class="panel-head chart-head">
-            <h2>总设备</h2>
+            <div class="chart-title">
+              <h2>总设备</h2>
+              <button type="button" class="detail-btn" data-metric="total" aria-haspopup="dialog" aria-controls="version-dialog">详情</button>
+            </div>
             <p class="muted small-text">每天 · 最近 30 天（UTC）</p>
           </div>
           <div class="chart" id="chart-total" aria-label="总设备趋势"></div>
         </section>
         <section class="panel">
           <div class="panel-head chart-head">
-            <h2>每日新增</h2>
+            <div class="chart-title">
+              <h2>每日新增</h2>
+              <button type="button" class="detail-btn" data-metric="new_devices" aria-haspopup="dialog" aria-controls="version-dialog">详情</button>
+            </div>
             <p class="muted small-text">每天 · 最近 30 天（UTC），该日第一次上报的设备。</p>
           </div>
           <div class="chart" id="chart-new" aria-label="每日新增设备趋势"></div>
@@ -131,6 +146,19 @@
 
       <footer class="muted small-text" id="footer"></footer>
     </main>
+
+    <!-- 版本分布弹窗：解释各图当前（实时）那个数由哪些版本构成 -->
+    <dialog id="version-dialog" class="modal" aria-labelledby="version-dialog-title" aria-describedby="version-dialog-sub">
+      <div class="modal-card">
+        <div class="modal-head">
+          <h2 id="version-dialog-title">版本分布</h2>
+          <button type="button" id="version-dialog-close" class="ghost modal-close" aria-label="关闭">✕</button>
+        </div>
+        <p id="version-dialog-sub" class="muted small-text"></p>
+        <div id="version-list" class="platform-list version-list"></div>
+        <p class="muted small-text">按设备当前存储的版本统计（每台设备最近一次上报的非空版本），不是当时使用的版本；没上报过版本的显示为“未填写”。</p>
+      </div>
+    </dialog>
   </div>
 </body>
 </html>

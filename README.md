@@ -149,7 +149,7 @@ GET /v1/stats?app_id=my-app&platform=windows
 Authorization: Bearer <UMA_ADMIN_KEY>
 
 → 200
-{"app_id":"my-app","day":"2026-11-25","dau":1234,"wau":5678,"mau":9012,"total":20000,"new_devices":56,"platforms":[{"platform":"windows","dau":800,"wau":3000,"mau":5000,"total":12000,"new_devices":40},{"platform":"android","dau":434,"wau":2678,"mau":4012,"total":8000,"new_devices":16}]}
+{"app_id":"my-app","day":"2026-11-25","dau":1234,"wau":5678,"mau":9012,"total":20000,"new_devices":56,"platforms":[{"platform":"windows","dau":800,"wau":3000,"mau":5000,"total":12000,"new_devices":40},{"platform":"android","dau":434,"wau":2678,"mau":4012,"total":8000,"new_devices":16}],"versions":[{"version":"1.2.0","dau":900,"wau":4000,"mau":6500,"total":14000,"new_devices":50},{"version":"1.1.0","dau":334,"wau":1678,"mau":2512,"total":6000,"new_devices":6}]}
 ```
 
 - `dau`: distinct devices active today (UTC)
@@ -158,6 +158,7 @@ Authorization: Bearer <UMA_ADMIN_KEY>
 - `total`: all devices ever seen
 - `new_devices`: devices first seen today (UTC), i.e. devices whose first-ever heartbeat for this app was today. A device keeps its first day forever, so it is counted as new exactly once.
 - `platforms`: per-platform breakdown of those same fields, ordered by `total` descending then platform name. Always the full breakdown, even when a platform filter is applied.
+- `versions`: per-version breakdown of those same fields, ordered by `total` descending then version string. The version is each device's **currently stored** version (the latest non-empty `version` it reported), not the version it ran when first seen or on a given day; `""` means it never reported one. Unlike `platforms`, `versions` **follows the platform filter**, so each column sums exactly to the matching top-level field (e.g. the `mau` values add up to `mau`). Only the live snapshot is available; there is no per-version history.
 
 Optional `platform` query parameter (trimmed, lowercased, ≤64 characters). If omitted, the top-level counts are overall. If present, they are limited to that platform; `?platform=` (empty) selects devices that reported no platform. A value longer than 64 characters returns 400.
 
@@ -366,6 +367,7 @@ The database lives at `/data/uma.db` inside the container; always mount a volume
 - App picker: reads registered apps from `/v1/apps`, or type an app_id manually
 - Today's DAU / WAU / MAU / total devices / new devices cards
 - Platform breakdown and a platform filter (the cards, charts and daily table all follow the selected platform)
+- A "详情" (details) button on each of the five charts opens a dialog with the version mix of that chart's **current live value** (from `/v1/stats` `versions`, following the platform filter): DAU / total / daily new devices = today (UTC), WAU = the last 7 days ending today (this week's live point), MAU = the last 30 days ending today (this month's live point); not a past day, week or month. Counts per version add up to the metric; a missing version shows as "未填写". Closes with Esc, the ✕ button or a click on the backdrop. Older servers without `versions` show a notice instead.
 - Five separate trend charts in a two-column grid (DAU / WAU / MAU / total in a 2×2 block, then daily new devices), each with its own Y-axis. Daily new devices = devices whose first heartbeat was that UTC day, last 30 days. DAU and total devices by UTC day (last 30 days); WAU by ISO week (last 12 weeks, Monday–Sunday, value = the 7-day distinct count already stored on that Sunday, or today's live value for the current week); MAU by calendar month (last 12 months, value = the 30-day distinct count already stored on the last day of the month, or today's live value for the current month). The X-axis always covers the full window; days/weeks/months with no data are plotted as 0. Today's point is taken from live `/v1/stats` so it does not wait for the hourly rollup. Hover or tap to read values.
 - Daily detail table for the last 30 days, including a new-devices column (also zero-filled)
 - Mobile-friendly, follows the system dark mode

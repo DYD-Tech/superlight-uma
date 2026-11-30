@@ -523,3 +523,79 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 		t.Fatalf("history JSON should carry new_devices: %s", rec.Body)
 	}
 }
+
+func TestStatsVersions(t *testing.T) {
+	f := newFixture(t, nil)
+	start := f.now
+	// dev3: android 2.0, 10 days ago (MAU only).
+	// dev2: windows 1.0 three days ago, then today with no version -> stays 1.0.
+	// dev1: windows, new today, 1.0 then upgraded to 1.1 the same day -> 1.1.
+	// dev4: today, no version, no platform.
+	f.now = start.AddDate(0, 0, -10)
+	f.beatBody(t, dev3, `{"app_id":"dyd-browser","device_id":"`+dev3+`","version":"2.0","platform":"android"}`)
+	f.now = start.AddDate(0, 0, -3)
+	f.beatBody(t, dev2, `{"app_id":"dyd-browser","device_id":"`+dev2+`","version":"1.0","platform":"windows"}`)
+	f.now = start
+	f.beatBody(t, dev2, `{"app_id":"dyd-browser","device_id":"`+dev2+`"}`)
+	f.beatBody(t, dev1, `{"app_id":"dyd-browser","device_id":"`+dev1+`","version":"1.0","platform":"windows"}`)
+	f.beatBody(t, dev1, `{"app_id":"dyd-browser","device_id":"`+dev1+`","version":" 1.1 ","platform":"windows"}`)
+	f.beatBody(t, dev4, `{"app_id":"dyd-browser","device_id":"`+dev4+`"}`)
+
+	get := func(q string) statsResponse {
+		t.Helper()
+		rec := f.do("GET", "/v1/stats?app_id=dyd-browser"+q, "", auth)
+		if rec.Code != 200 {
+			t.Fatalf("stats%s: %d %s", q, rec.Code, rec.Body)
+		}
+		if !strings.Contains(rec.Body.String(), `"versions":[`) {
+			t.Fatalf("versions must be a JSON array: %s", rec.Body)
+		}
+		var st statsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		var sum store.Stats
+		for _, v := range st.Versions {
+			sum.DAU += v.DAU
+			sum.WAU += v.WAU
+			sum.MAU += v.MAU
+			sum.Total += v.Total
+			sum.NewDevices += v.NewDevices
+		}
+		if sum.DAU != st.DAU || sum.WAU != st.WAU || sum.MAU != st.MAU || sum.Total != st.Total || sum.NewDevices != st.NewDevices {
+			t.Fatalf("stats%s: version sums %+v != metrics %+v", q, sum, st.Stats)
+		}
+		return st
+	}
+
+	all := get("")
+	want := []store.VersionStat{
+		{Version: "", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1},
+		{Version: "1.0", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 0},
+		{Version: "1.1", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1},
+		{Version: "2.0", DAU: 0, WAU: 0, MAU: 1, Total: 1, NewDevices: 0},
+	}
+	if len(all.Versions) != len(want) {
+		t.Fatalf("versions: %+v", all.Versions)
+	}
+	for i := range want {
+		if all.Versions[i] != want[i] {
+			t.Fatalf("versions[%d]: got %+v want %+v", i, all.Versions[i], want[i])
+		}
+	}
+
+	win := get("&platform=Windows")
+	if len(win.Versions) != 2 || win.Versions[0].Version != "1.0" || win.Versions[1].Version != "1.1" {
+		t.Fatalf("windows versions: %+v", win.Versions)
+	}
+	if len(win.Platforms) != 3 {
+		t.Fatalf("platforms stay unfiltered: %+v", win.Platforms)
+	}
+	empty := get("&platform=")
+	if len(empty.Versions) != 1 || empty.Versions[0] != (store.VersionStat{Version: "", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1}) {
+		t.Fatalf("empty-platform versions: %+v", empty.Versions)
+	}
+	if none := get("&platform=linux"); len(none.Versions) != 0 {
+		t.Fatalf("linux versions: %+v", none.Versions)
+	}
+}

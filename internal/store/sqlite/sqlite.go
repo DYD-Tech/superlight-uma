@@ -284,6 +284,72 @@ func (s *Store) PlatformBreakdown(ctx context.Context, appID, day string) ([]sto
 	return out, rows.Err()
 }
 
+func (s *Store) VersionBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]store.VersionStat, error) {
+	d, err := time.Parse(store.DayLayout, day)
+	if err != nil {
+		return nil, fmt.Errorf("bad day %q: %w", day, err)
+	}
+	from7 := d.AddDate(0, 0, -6).Format(store.DayLayout)
+	from30 := d.AddDate(0, 0, -29).Format(store.DayLayout)
+	f := 0
+	if filtered {
+		f = 1
+	}
+	// ?5 = filter on/off, ?6 = platform. Every metric's device set is a subset
+	// of "devices with first_day <= day", so grouping that set by version
+	// covers every version that can appear in any metric.
+	rows, err := s.db.QueryContext(ctx, `
+		WITH dev AS (
+			SELECT device_id, version, first_day FROM devices
+			WHERE app_id = ?1 AND first_day <= ?2 AND (?5 = 0 OR platform = ?6)
+		),
+		ver AS (
+			SELECT version, COUNT(*) AS total,
+				SUM(CASE WHEN first_day = ?2 THEN 1 ELSE 0 END) AS new_devices
+			FROM dev GROUP BY version
+		),
+		dau AS (
+			SELECT dev.version, COUNT(*) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day = ?2
+			GROUP BY dev.version
+		),
+		wau AS (
+			SELECT dev.version, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?3 AND ?2
+			GROUP BY dev.version
+		),
+		mau AS (
+			SELECT dev.version, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?4 AND ?2
+			GROUP BY dev.version
+		)
+		SELECT ver.version,
+			COALESCE(dau.n, 0), COALESCE(wau.n, 0), COALESCE(mau.n, 0),
+			ver.total, ver.new_devices
+		FROM ver
+		LEFT JOIN dau ON dau.version = ver.version
+		LEFT JOIN wau ON wau.version = ver.version
+		LEFT JOIN mau ON mau.version = ver.version
+		ORDER BY ver.total DESC, ver.version ASC`,
+		appID, day, from7, from30, f, platform)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.VersionStat{}
+	for rows.Next() {
+		var v store.VersionStat
+		if err := rows.Scan(&v.Version, &v.DAU, &v.WAU, &v.MAU, &v.Total, &v.NewDevices); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) Rollup(ctx context.Context, appID, day string) (store.Stats, error) {
 	st, err := s.Stats(ctx, appID, day)
 	if err != nil {
