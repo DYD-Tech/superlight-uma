@@ -137,7 +137,7 @@ func TestStatsFlow(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	want := store.Stats{AppID: "dyd-browser", Day: "2026-11-25", DAU: 2, WAU: 2, MAU: 3, Total: 3}
+	want := store.Stats{AppID: "dyd-browser", Day: "2026-11-25", DAU: 2, WAU: 2, MAU: 3, Total: 3, NewDevices: 1}
 	if st != want {
 		t.Fatalf("got %+v want %+v", st, want)
 	}
@@ -368,16 +368,16 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.AppID != "dyd-browser" || st.Day != "2026-11-25" || st.DAU != 3 || st.WAU != 3 || st.MAU != 4 || st.Total != 4 {
+	if st.AppID != "dyd-browser" || st.Day != "2026-11-25" || st.DAU != 3 || st.WAU != 3 || st.MAU != 4 || st.Total != 4 || st.NewDevices != 2 {
 		t.Fatalf("overall stats: %+v", st.Stats)
 	}
 	if len(st.Platforms) != 3 {
 		t.Fatalf("platforms: %+v", st.Platforms)
 	}
 	wantPlats := []store.PlatformStat{
-		{Platform: "windows", DAU: 2, WAU: 2, MAU: 2, Total: 2},
-		{Platform: "", DAU: 1, WAU: 1, MAU: 1, Total: 1},
-		{Platform: "android", DAU: 0, WAU: 0, MAU: 1, Total: 1},
+		{Platform: "windows", DAU: 2, WAU: 2, MAU: 2, Total: 2, NewDevices: 1},
+		{Platform: "", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1},
+		{Platform: "android", DAU: 0, WAU: 0, MAU: 1, Total: 1, NewDevices: 0},
 	}
 	for i, want := range wantPlats {
 		if st.Platforms[i] != want {
@@ -393,7 +393,7 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.DAU != 2 || st.WAU != 2 || st.MAU != 2 || st.Total != 2 {
+	if st.DAU != 2 || st.WAU != 2 || st.MAU != 2 || st.Total != 2 || st.NewDevices != 1 {
 		t.Fatalf("windows stats: %+v", st.Stats)
 	}
 	if len(st.Platforms) != 3 || st.Platforms[0].Platform != "windows" {
@@ -408,7 +408,7 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.DAU != 1 || st.WAU != 1 || st.MAU != 1 || st.Total != 1 {
+	if st.DAU != 1 || st.WAU != 1 || st.MAU != 1 || st.Total != 1 || st.NewDevices != 1 {
 		t.Fatalf("empty platform stats: %+v", st.Stats)
 	}
 
@@ -419,7 +419,7 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
-	if st.DAU != 0 || st.Total != 0 {
+	if st.DAU != 0 || st.Total != 0 || st.NewDevices != 0 {
 		t.Fatalf("unknown platform stats: %+v", st.Stats)
 	}
 
@@ -431,7 +431,8 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 		t.Errorf("overlong platform history: %d %s", rec.Code, rec.Body)
 	}
 
-	// History without a rollup is empty; after Maintain it is filled (including today).
+	// Before any rollup, history has no summaries but new_devices is already
+	// filled from devices.first_day (dev2 on 11-22, dev1 today), other metrics 0.
 	rec = f.do("GET", "/v1/stats/history?app_id=dyd-browser&days=30&platform=windows", "", auth)
 	if rec.Code != 200 {
 		t.Fatalf("history before rollup: %d %s", rec.Code, rec.Body)
@@ -442,8 +443,10 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &hist); err != nil {
 		t.Fatal(err)
 	}
-	if len(hist.Days) != 0 {
-		t.Fatalf("expected no per-platform history before rollup, got %+v", hist.Days)
+	if len(hist.Days) != 2 ||
+		hist.Days[0] != (store.Stats{AppID: "dyd-browser", Day: "2026-11-22", NewDevices: 1}) ||
+		hist.Days[1] != (store.Stats{AppID: "dyd-browser", Day: "2026-11-25", NewDevices: 1}) {
+		t.Fatalf("per-platform history before rollup: %+v", hist.Days)
 	}
 
 	if err := f.srv.Maintain(ctx); err != nil {
@@ -467,14 +470,18 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	//   empty: all 0, Total 0 — not in breakdown because no devices with first_day <= yesterday and platform ""
 	// Today 2026-11-25:
 	//   windows: DAU 2, WAU 2, MAU 2, Total 2
-	if len(hist.Days) != 2 {
+	// Plus 2026-11-22, which has no summary but is dev2's first_day.
+	if len(hist.Days) != 3 {
 		t.Fatalf("windows history days: %+v", hist.Days)
 	}
-	if hist.Days[0].Day != "2026-11-24" || hist.Days[0].DAU != 0 || hist.Days[0].WAU != 1 || hist.Days[0].MAU != 1 || hist.Days[0].Total != 1 {
-		t.Fatalf("windows yesterday: %+v", hist.Days[0])
+	if hist.Days[0] != (store.Stats{AppID: "dyd-browser", Day: "2026-11-22", NewDevices: 1}) {
+		t.Fatalf("windows first_day-only row: %+v", hist.Days[0])
 	}
-	if hist.Days[1].Day != "2026-11-25" || hist.Days[1].DAU != 2 || hist.Days[1].WAU != 2 || hist.Days[1].MAU != 2 || hist.Days[1].Total != 2 {
-		t.Fatalf("windows today: %+v", hist.Days[1])
+	if hist.Days[1] != (store.Stats{AppID: "dyd-browser", Day: "2026-11-24", DAU: 0, WAU: 1, MAU: 1, Total: 1, NewDevices: 0}) {
+		t.Fatalf("windows yesterday: %+v", hist.Days[1])
+	}
+	if hist.Days[2] != (store.Stats{AppID: "dyd-browser", Day: "2026-11-25", DAU: 2, WAU: 2, MAU: 2, Total: 2, NewDevices: 1}) {
+		t.Fatalf("windows today: %+v", hist.Days[2])
 	}
 
 	rec = f.do("GET", "/v1/stats/history?app_id=dyd-browser&days=15&platform=", "", auth)
@@ -485,11 +492,12 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// empty platform only exists today (first_day today), so yesterday has no row.
-	if len(hist.Days) != 1 || hist.Days[0].Day != "2026-11-25" || hist.Days[0].DAU != 1 || hist.Days[0].Total != 1 {
+	if len(hist.Days) != 1 || hist.Days[0].Day != "2026-11-25" || hist.Days[0].DAU != 1 || hist.Days[0].Total != 1 || hist.Days[0].NewDevices != 1 {
 		t.Fatalf("empty platform history: %+v", hist.Days)
 	}
 
-	// Unfiltered history still works and includes yesterday + today.
+	// Unfiltered history: summaries for yesterday + today, plus first_day-only
+	// rows for dev3 (11-15) and dev2 (11-22).
 	rec = f.do("GET", "/v1/stats/history?app_id=dyd-browser&days=15", "", auth)
 	if rec.Code != 200 {
 		t.Fatalf("overall history: %d %s", rec.Code, rec.Body)
@@ -497,7 +505,21 @@ func TestPlatformStatsAndHistory(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &hist); err != nil {
 		t.Fatal(err)
 	}
-	if len(hist.Days) != 2 || hist.Days[1].DAU != 3 || hist.Days[1].Total != 4 {
+	if len(hist.Days) != 4 {
 		t.Fatalf("overall history after rollup: %+v", hist.Days)
+	}
+	wantDays := []store.Stats{
+		{AppID: "dyd-browser", Day: "2026-11-15", NewDevices: 1},
+		{AppID: "dyd-browser", Day: "2026-11-22", NewDevices: 1},
+		{AppID: "dyd-browser", Day: "2026-11-24", DAU: 0, WAU: 1, MAU: 2, Total: 2, NewDevices: 0},
+		{AppID: "dyd-browser", Day: "2026-11-25", DAU: 3, WAU: 3, MAU: 4, Total: 4, NewDevices: 2},
+	}
+	for i, want := range wantDays {
+		if hist.Days[i] != want {
+			t.Fatalf("overall history[%d]: got %+v want %+v", i, hist.Days[i], want)
+		}
+	}
+	if !strings.Contains(rec.Body.String(), `"new_devices":2`) {
+		t.Fatalf("history JSON should carry new_devices: %s", rec.Body)
 	}
 }

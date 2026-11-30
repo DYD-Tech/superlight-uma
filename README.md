@@ -8,7 +8,7 @@ The source code is not tied to any particular product. Anyone can build and depl
 
 - Written in Go: a single static binary, no CGO, roughly 10–20 MB resident memory
 - Clients only send an `app_id` plus an anonymous, locally generated random device UUID; no accounts, no personal data, no IP addresses stored
-- The server de-duplicates per UTC calendar day and computes daily active (DAU), weekly active (WAU, last 7 days) and monthly active (MAU, last 30 days) devices, plus the all-time device total
+- The server de-duplicates per UTC calendar day and computes daily active (DAU), weekly active (WAU, last 7 days) and monthly active (MAU, last 30 days) devices, plus the all-time device total and the number of new devices (first seen) per day
 - Ships with a static dashboard (`web/`, no npm dependencies, just an optional POSIX sh build script that injects the instance settings) that can be hosted on Cloudflare Pages or any static host
 
 ## Contents
@@ -33,7 +33,7 @@ A stats service that does one thing: **count how many devices are using your app
 - A device is counted once per day no matter how many times it reports
 - Storage does not grow without bound:
   - `daily_activity` (which devices were active on which day) keeps only the last 31 days and is cleaned up automatically
-  - `daily_summary` (daily DAU/WAU/MAU/total) is kept forever for historical trends
+  - `daily_summary` (daily DAU/WAU/MAU/total/new devices) is kept forever for historical trends
   - `daily_platform_summary` (the same numbers, split by platform) is kept forever
   - `devices` (one row per device: first / last seen, latest version and platform)
 - SQLite by default (pure-Go driver `modernc.org/sqlite`); the storage layer is an interface and can be swapped for Postgres etc.
@@ -149,13 +149,14 @@ GET /v1/stats?app_id=my-app&platform=windows
 Authorization: Bearer <UMA_ADMIN_KEY>
 
 → 200
-{"app_id":"my-app","day":"2026-11-25","dau":1234,"wau":5678,"mau":9012,"total":20000,"platforms":[{"platform":"windows","dau":800,"wau":3000,"mau":5000,"total":12000},{"platform":"android","dau":434,"wau":2678,"mau":4012,"total":8000}]}
+{"app_id":"my-app","day":"2026-11-25","dau":1234,"wau":5678,"mau":9012,"total":20000,"new_devices":56,"platforms":[{"platform":"windows","dau":800,"wau":3000,"mau":5000,"total":12000,"new_devices":40},{"platform":"android","dau":434,"wau":2678,"mau":4012,"total":8000,"new_devices":16}]}
 ```
 
 - `dau`: distinct devices active today (UTC)
 - `wau`: distinct devices active in the last 7 days (including today)
 - `mau`: distinct devices active in the last 30 days (including today)
 - `total`: all devices ever seen
+- `new_devices`: devices first seen today (UTC), i.e. devices whose first-ever heartbeat for this app was today. A device keeps its first day forever, so it is counted as new exactly once.
 - `platforms`: per-platform breakdown of those same fields, ordered by `total` descending then platform name. Always the full breakdown, even when a platform filter is applied.
 
 Optional `platform` query parameter (trimmed, lowercased, ≤64 characters). If omitted, the top-level counts are overall. If present, they are limited to that platform; `?platform=` (empty) selects devices that reported no platform. A value longer than 64 characters returns 400.
@@ -168,10 +169,12 @@ GET /v1/stats/history?app_id=my-app&days=30&platform=windows
 Authorization: Bearer <UMA_ADMIN_KEY>
 
 → 200
-{"app_id":"my-app","days":[{"app_id":"my-app","day":"2026-11-24","dau":...,"wau":...,"mau":...,"total":...}, ...]}
+{"app_id":"my-app","days":[{"app_id":"my-app","day":"2026-11-24","dau":...,"wau":...,"mau":...,"total":...,"new_devices":...}, ...]}
 ```
 
 `days` defaults to 30, range 1–3650. The same optional `platform` filter as `/v1/stats` applies (`?platform=` selects devices with no platform). Summaries are computed hourly (configurable): yesterday's numbers are finalized at the first rollup after midnight UTC; today's numbers are provisional and get overwritten by later rollups. Per-platform history is stored in `daily_platform_summary` and filled by the same rollup.
+
+`new_devices` in history is always counted directly from each device's first day (not only from saved summaries), so it is correct for every past day, including days before this field existed and days the rollup has not written yet. A day that has new devices but no saved summary is returned with `new_devices` set and `dau`/`wau`/`mau`/`total` as 0. With a platform filter, a device counts under its currently stored platform (same as `total`).
 
 ### List registered apps (key required only if an admin key is set)
 
@@ -361,10 +364,10 @@ The database lives at `/data/uma.db` inside the container; always mount a volume
 - Login: enter the instance's API address and admin key, optionally remembered in this browser (localStorage); "Log out" clears the saved key
 - Keyless mode: when the instance has no `UMA_ADMIN_KEY`, the page first probes `/v1/apps` without a key and, if that succeeds, opens the dashboard directly (the top-right button becomes "Settings"); the key field in the login box may also be left empty
 - App picker: reads registered apps from `/v1/apps`, or type an app_id manually
-- Today's DAU / WAU / MAU / total device cards
+- Today's DAU / WAU / MAU / total devices / new devices cards
 - Platform breakdown and a platform filter (the cards, charts and daily table all follow the selected platform)
-- Four separate trend charts in a 2×2 grid, each with its own Y-axis: DAU and total devices by UTC day (last 30 days); WAU by ISO week (last 12 weeks, Monday–Sunday, value = the 7-day distinct count already stored on that Sunday, or today's live value for the current week); MAU by calendar month (last 12 months, value = the 30-day distinct count already stored on the last day of the month, or today's live value for the current month). The X-axis always covers the full window; days/weeks/months with no data are plotted as 0. Today's point is taken from live `/v1/stats` so it does not wait for the hourly rollup. Hover or tap to read values.
-- Daily detail table for the last 30 days (also zero-filled)
+- Five separate trend charts in a two-column grid (DAU / WAU / MAU / total in a 2×2 block, then daily new devices), each with its own Y-axis. Daily new devices = devices whose first heartbeat was that UTC day, last 30 days. DAU and total devices by UTC day (last 30 days); WAU by ISO week (last 12 weeks, Monday–Sunday, value = the 7-day distinct count already stored on that Sunday, or today's live value for the current week); MAU by calendar month (last 12 months, value = the 30-day distinct count already stored on the last day of the month, or today's live value for the current month). The X-axis always covers the full window; days/weeks/months with no data are plotted as 0. Today's point is taken from live `/v1/stats` so it does not wait for the hourly rollup. Hover or tap to read values.
+- Daily detail table for the last 30 days, including a new-devices column (also zero-filled)
 - Mobile-friendly, follows the system dark mode
 - Error messages: wrong key (401), unregistered app, network failure / CORS not allowed, etc.
 

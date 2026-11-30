@@ -13,6 +13,7 @@
   --s-wau: #0ea5e9;
   --s-mau: #10b981;
   --s-total: #f59e0b;
+  --s-new: #ec4899;
   --radius: 14px;
   --shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .06);
   color-scheme: light dark;
@@ -33,6 +34,7 @@
     --s-wau: #38bdf8;
     --s-mau: #34d399;
     --s-total: #fbbf24;
+    --s-new: #f472b6;
     --shadow: none;
   }
 }
@@ -129,7 +131,7 @@ button.ghost { background: transparent; }
 .app-picker input { padding: 8px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; }
 .content { max-width: 1100px; margin: 0 auto; padding: 20px; display: grid; gap: 16px; }
 
-.cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+.cards { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; }
 .card {
   background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
   box-shadow: var(--shadow); padding: 16px;
@@ -139,6 +141,7 @@ button.ghost { background: transparent; }
 .card:nth-child(2) { --c: var(--s-wau); }
 .card:nth-child(3) { --c: var(--s-mau); }
 .card:nth-child(4) { --c: var(--s-total); }
+.card:nth-child(5) { --c: var(--s-new); }
 .card h2 { font-size: 13px; color: var(--muted); font-weight: 500; }
 .card .value { font-size: 30px; font-weight: 700; margin: 6px 0 0; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
 .card .hint { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
@@ -207,8 +210,12 @@ th { position: sticky; top: 0; background: var(--panel); color: var(--muted); fo
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 td.empty { text-align: center; color: var(--muted); padding: 24px; }
 
+@media (max-width: 1100px) {
+  .cards { grid-template-columns: repeat(3, 1fr); }
+}
 @media (max-width: 760px) {
   .cards { grid-template-columns: repeat(2, 1fr); }
+  .cards .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .card .value { font-size: 24px; }
   .content { padding: 12px; }
   .topbar { padding: 10px 12px; }

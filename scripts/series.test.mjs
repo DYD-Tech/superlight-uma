@@ -154,4 +154,43 @@ assert.equal(built.mau[11].mau, 5);
 assert.equal(built.daily[0].day, "2026-10-30");
 assert.equal(built.daily[0].dau, 0);
 
+// --- new_devices (daily, first_day based) ---
+// History rows from new servers: real summaries plus new_devices-only rows
+// (days with first-seen devices but no saved summary).
+const nd = buildDashboardSeries(
+  [
+    { day: "2026-11-01", dau: 0, wau: 0, mau: 0, total: 0, new_devices: 3 }, // before the 30-day window
+    { day: "2026-11-10", dau: 0, wau: 0, mau: 0, total: 0, new_devices: 2 }, // no summary row
+    { day: "2026-11-15", dau: 4, wau: 6, mau: 7, total: 7, new_devices: 1 },
+    { day: "2026-11-20", dau: 3, wau: 6, mau: 8, total: 8 }, // old server: no new_devices
+  ],
+  { day: "2026-11-28", dau: 5, wau: 5, mau: 9, total: 10, new_devices: 2 },
+  "2026-11-28",
+);
+assert.equal(nd.daily.length, 30);
+assert.equal(nd.daily[0].day, "2026-10-30");
+assert.equal(nd.daily[0].new_devices, 0);
+const ndBy = Object.fromEntries(nd.daily.map((r) => [r.day, r]));
+assert.equal(ndBy["2026-11-01"].new_devices, 3);
+assert.equal(ndBy["2026-11-10"].new_devices, 2);
+assert.equal(ndBy["2026-11-10"].dau, 0);
+assert.equal(ndBy["2026-11-15"].new_devices, 1);
+assert.equal(ndBy["2026-11-20"].new_devices, 0); // missing field → 0
+assert.equal(ndBy["2026-11-21"].new_devices, 0); // empty day → 0
+assert.equal(nd.daily[29].new_devices, 2); // today from live /v1/stats
+
+// A new_devices-only row is not a WAU/MAU snapshot: bucket fallback must
+// skip it and use the latest real summary in the bucket.
+const snapMap = indexByDay([
+  { day: "2026-11-17", dau: 2, wau: 5, mau: 5, total: 5, new_devices: 1 },
+  { day: "2026-11-22", dau: 0, wau: 0, mau: 0, total: 0, new_devices: 1 }, // Sunday, no summary
+]);
+assert.equal(snapMap.get("2026-11-22").snapshot, false);
+assert.equal(bucketValue(snapMap, "2026-11-16", "2026-11-22", "wau", "2026-11-22").value, 5);
+assert.equal(weeklySeries(snapMap, "2026-11-28", "wau", 2)[0].wau, 5);
+// Old server rows (no new_devices) still work and read as 0.
+const oldMap = indexByDay([row("2026-11-27", 4, 4, 4, 4)]);
+assert.equal(oldMap.get("2026-11-27").new_devices, 0);
+assert.equal(mergeLive(new Map(), { day: "2026-11-28", dau: 1 }).get("2026-11-28").new_devices, 0);
+
 console.log("series tests ok");

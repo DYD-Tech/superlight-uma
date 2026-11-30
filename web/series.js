@@ -3,6 +3,16 @@
 // (and today's live /v1/stats). A week/month point is the WAU/MAU already
 // stored on a day (7-day / 30-day distinct count ending that day), never
 // a sum of daily values.
+//
+// new_devices (devices first seen that day) is counted by the server from
+// devices.first_day, so /v1/stats/history also returns days that have new
+// devices but no saved summary yet; those rows carry new_devices with
+// dau/wau/mau/total = 0. Such a row is not a real snapshot, so it is kept
+// for the daily new-devices series but skipped when a week/month bucket
+// falls back to "latest snapshot in the bucket". A real summary always has
+// total > 0 once any device exists (and an all-zero summary carries no more
+// information than a missing one), so "all four are 0" is a safe test.
+// Older servers without new_devices: it is read as 0.
 
 const DAY_MS = 86400000;
 
@@ -78,12 +88,18 @@ export function indexByDay(rows) {
   const map = new Map();
   for (const r of rows || []) {
     if (!r?.day) continue;
+    const dau = r.dau ?? 0;
+    const wau = r.wau ?? 0;
+    const mau = r.mau ?? 0;
+    const total = r.total ?? 0;
     map.set(r.day, {
       day: r.day,
-      dau: r.dau ?? 0,
-      wau: r.wau ?? 0,
-      mau: r.mau ?? 0,
-      total: r.total ?? 0,
+      dau,
+      wau,
+      mau,
+      total,
+      new_devices: r.new_devices ?? 0,
+      snapshot: Boolean(dau || wau || mau || total),
     });
   }
   return map;
@@ -99,18 +115,22 @@ export function mergeLive(byDay, live) {
     wau: live.wau ?? 0,
     mau: live.mau ?? 0,
     total: live.total ?? 0,
+    new_devices: live.new_devices ?? 0,
+    snapshot: true,
   });
   return byDay;
 }
 
 // Prefer the snapshot on preferDay (bucket end). If that day was never
 // rolled up, use the latest available day in [start, end]. If none, 0.
+// Rows that only carry new_devices (snapshot === false) are not snapshots.
 export function bucketValue(byDay, start, end, key, preferDay) {
+  const isSnap = (row) => row && row.snapshot !== false;
   const preferred = preferDay && byDay.get(preferDay);
-  if (preferred) return { value: preferred[key] ?? 0, source: preferDay };
+  if (isSnap(preferred)) return { value: preferred[key] ?? 0, source: preferDay };
   for (let d = end; d >= start; d = addDays(d, -1)) {
     const row = byDay.get(d);
-    if (row) return { value: row[key] ?? 0, source: d };
+    if (isSnap(row)) return { value: row[key] ?? 0, source: d };
   }
   return { value: 0, source: null };
 }
@@ -128,6 +148,7 @@ export function dailyTable(byDay, today, count = 30) {
       wau: r?.wau ?? 0,
       mau: r?.mau ?? 0,
       total: r?.total ?? 0,
+      new_devices: r?.new_devices ?? 0,
     });
   }
   return rows;

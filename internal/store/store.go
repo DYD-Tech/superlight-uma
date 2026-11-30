@@ -31,6 +31,8 @@ type Stats struct {
 	WAU   int64  `json:"wau"`
 	MAU   int64  `json:"mau"`
 	Total int64  `json:"total"`
+	// NewDevices is the number of devices first seen on Day (devices.first_day = Day).
+	NewDevices int64 `json:"new_devices"`
 }
 
 // PlatformStat is the active-device snapshot for one platform of an app on one day.
@@ -40,6 +42,8 @@ type PlatformStat struct {
 	WAU      int64  `json:"wau"`
 	MAU      int64  `json:"mau"`
 	Total    int64  `json:"total"`
+	// NewDevices is the number of devices of this platform first seen on the day.
+	NewDevices int64 `json:"new_devices"`
 }
 
 // Store persists heartbeats and aggregates.
@@ -57,10 +61,14 @@ type Store interface {
 	// Rollup computes stats for appID on day and saves them as the daily
 	// summary (overall and per-platform).
 	Rollup(ctx context.Context, appID, day string) (Stats, error)
-	// History returns saved daily summaries for appID with day >= since, oldest first.
+	// History returns daily rows for appID with day >= since, oldest first.
+	// DAU/WAU/MAU/Total come from saved daily summaries. NewDevices is always
+	// counted from devices.first_day, and a day that has new devices but no
+	// saved summary is included with only NewDevices set (other fields 0).
 	History(ctx context.Context, appID, since string) ([]Stats, error)
-	// HistoryByPlatform returns saved per-platform daily summaries for appID
-	// with day >= since, oldest first. platform is an exact match (including "").
+	// HistoryByPlatform is History limited to one platform: summaries come from
+	// the per-platform daily summaries and NewDevices from devices whose stored
+	// platform equals platform (exact match, including "").
 	HistoryByPlatform(ctx context.Context, appID, since, platform string) ([]Stats, error)
 	// PruneActivity deletes per-day activity rows older than before (exclusive).
 	PruneActivity(ctx context.Context, before string) (int64, error)

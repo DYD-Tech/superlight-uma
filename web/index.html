@@ -72,6 +72,7 @@
         <article class="card"><h2>周活 WAU</h2><p class="value" id="v-wau">–</p><p class="hint">最近 7 天</p></article>
         <article class="card"><h2>月活 MAU</h2><p class="value" id="v-mau">–</p><p class="hint">最近 30 天</p></article>
         <article class="card"><h2>总设备</h2><p class="value" id="v-total">–</p><p class="hint">历史累计</p></article>
+        <article class="card"><h2>今日新增</h2><p class="value" id="v-new_devices">–</p><p class="hint">今天第一次上报</p></article>
       </section>
 
       <section class="panel" aria-label="平台分布">
@@ -108,6 +109,13 @@
           </div>
           <div class="chart" id="chart-total" aria-label="总设备趋势"></div>
         </section>
+        <section class="panel">
+          <div class="panel-head chart-head">
+            <h2>每日新增</h2>
+            <p class="muted small-text">每天 · 最近 30 天（UTC），该日第一次上报的设备。</p>
+          </div>
+          <div class="chart" id="chart-new" aria-label="每日新增设备趋势"></div>
+        </section>
       </section>
       <p class="muted small-text">今天的点来自实时统计，历史来自每小时汇总；没有数据的日期 / 周 / 月按 0 显示。日期按 UTC 计算。</p>
 
@@ -115,7 +123,7 @@
         <div class="panel-head"><h2>每日明细</h2></div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>日期</th><th>DAU</th><th>WAU</th><th>MAU</th><th>总设备</th></tr></thead>
+            <thead><tr><th>日期</th><th>DAU</th><th>WAU</th><th>MAU</th><th>总设备</th><th>新增</th></tr></thead>
             <tbody id="table-body"></tbody>
           </table>
         </div>

@@ -81,7 +81,65 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("apply schema: %w", err)
 	}
+	if err := migrate(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
 	return &Store{db: db}, nil
+}
+
+// migrate applies additive schema changes to databases created by older
+// versions. Every step is idempotent.
+func migrate(db *sql.DB) error {
+	for _, table := range []string{"daily_summary", "daily_platform_summary"} {
+		has, err := hasColumn(db, table, "new_devices")
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN new_devices INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return fmt.Errorf("add %s.new_devices: %w", table, err)
+		}
+	}
+	// Backfill rows still at the default from devices.first_day. Cheap
+	// (indexed on (app_id, first_day)) and a no-op once filled.
+	if _, err := db.Exec(`
+		UPDATE daily_summary SET new_devices = (
+			SELECT COUNT(*) FROM devices d
+			WHERE d.app_id = daily_summary.app_id AND d.first_day = daily_summary.day)
+		WHERE new_devices = 0`); err != nil {
+		return fmt.Errorf("backfill daily_summary.new_devices: %w", err)
+	}
+	if _, err := db.Exec(`
+		UPDATE daily_platform_summary SET new_devices = (
+			SELECT COUNT(*) FROM devices d
+			WHERE d.app_id = daily_platform_summary.app_id
+				AND d.first_day = daily_platform_summary.day
+				AND d.platform = daily_platform_summary.platform)
+		WHERE new_devices = 0`); err != nil {
+		return fmt.Errorf("backfill daily_platform_summary.new_devices: %w", err)
+	}
+	return nil
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 func (s *Store) Close() error                   { return s.db.Close() }
@@ -126,8 +184,9 @@ func (s *Store) Stats(ctx context.Context, appID, day string) (store.Stats, erro
 			(SELECT COUNT(*) FROM daily_activity WHERE app_id = ?1 AND day = ?2),
 			(SELECT COUNT(DISTINCT device_id) FROM daily_activity WHERE app_id = ?1 AND day BETWEEN ?3 AND ?2),
 			(SELECT COUNT(DISTINCT device_id) FROM daily_activity WHERE app_id = ?1 AND day BETWEEN ?4 AND ?2),
-			(SELECT COUNT(*) FROM devices WHERE app_id = ?1 AND first_day <= ?2)`,
-		appID, day, from7, from30).Scan(&st.DAU, &st.WAU, &st.MAU, &st.Total)
+			(SELECT COUNT(*) FROM devices WHERE app_id = ?1 AND first_day <= ?2),
+			(SELECT COUNT(*) FROM devices WHERE app_id = ?1 AND first_day = ?2)`,
+		appID, day, from7, from30).Scan(&st.DAU, &st.WAU, &st.MAU, &st.Total, &st.NewDevices)
 	if err != nil {
 		return store.Stats{}, err
 	}
@@ -153,8 +212,9 @@ func (s *Store) StatsByPlatform(ctx context.Context, appID, day, platform string
 			(SELECT COUNT(DISTINCT a.device_id) FROM daily_activity a
 				JOIN devices d ON d.app_id = a.app_id AND d.device_id = a.device_id
 				WHERE a.app_id = ?1 AND a.day BETWEEN ?4 AND ?2 AND d.platform = ?5),
-			(SELECT COUNT(*) FROM devices WHERE app_id = ?1 AND first_day <= ?2 AND platform = ?5)`,
-		appID, day, from7, from30, platform).Scan(&st.DAU, &st.WAU, &st.MAU, &st.Total)
+			(SELECT COUNT(*) FROM devices WHERE app_id = ?1 AND first_day <= ?2 AND platform = ?5),
+			(SELECT COUNT(*) FROM devices WHERE app_id = ?1 AND first_day = ?2 AND platform = ?5)`,
+		appID, day, from7, from30, platform).Scan(&st.DAU, &st.WAU, &st.MAU, &st.Total, &st.NewDevices)
 	if err != nil {
 		return store.Stats{}, err
 	}
@@ -170,7 +230,8 @@ func (s *Store) PlatformBreakdown(ctx context.Context, appID, day string) ([]sto
 	from30 := d.AddDate(0, 0, -29).Format(store.DayLayout)
 	rows, err := s.db.QueryContext(ctx, `
 		WITH plat AS (
-			SELECT platform, COUNT(*) AS total
+			SELECT platform, COUNT(*) AS total,
+				SUM(CASE WHEN first_day = ?2 THEN 1 ELSE 0 END) AS new_devices
 			FROM devices
 			WHERE app_id = ?1 AND first_day <= ?2
 			GROUP BY platform
@@ -200,7 +261,8 @@ func (s *Store) PlatformBreakdown(ctx context.Context, appID, day string) ([]sto
 			COALESCE(dau.n, 0),
 			COALESCE(wau.n, 0),
 			COALESCE(mau.n, 0),
-			plat.total
+			plat.total,
+			plat.new_devices
 		FROM plat
 		LEFT JOIN dau ON dau.platform = plat.platform
 		LEFT JOIN wau ON wau.platform = plat.platform
@@ -214,7 +276,7 @@ func (s *Store) PlatformBreakdown(ctx context.Context, appID, day string) ([]sto
 	out := []store.PlatformStat{}
 	for rows.Next() {
 		var p store.PlatformStat
-		if err := rows.Scan(&p.Platform, &p.DAU, &p.WAU, &p.MAU, &p.Total); err != nil {
+		if err := rows.Scan(&p.Platform, &p.DAU, &p.WAU, &p.MAU, &p.Total, &p.NewDevices); err != nil {
 			return nil, err
 		}
 		out = append(out, p)
@@ -238,12 +300,13 @@ func (s *Store) Rollup(ctx context.Context, appID, day string) (store.Stats, err
 	defer tx.Rollback()
 	now := time.Now().Unix()
 	if _, err = tx.ExecContext(ctx, `
-		INSERT INTO daily_summary (app_id, day, dau, wau, mau, total, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO daily_summary (app_id, day, dau, wau, mau, total, new_devices, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (app_id, day) DO UPDATE SET
 			dau = excluded.dau, wau = excluded.wau, mau = excluded.mau,
-			total = excluded.total, updated_at = excluded.updated_at`,
-		appID, day, st.DAU, st.WAU, st.MAU, st.Total, now); err != nil {
+			total = excluded.total, new_devices = excluded.new_devices,
+			updated_at = excluded.updated_at`,
+		appID, day, st.DAU, st.WAU, st.MAU, st.Total, st.NewDevices, now); err != nil {
 		return st, err
 	}
 	if _, err = tx.ExecContext(ctx,
@@ -254,25 +317,61 @@ func (s *Store) Rollup(ctx context.Context, appID, day string) (store.Stats, err
 	for _, p := range plats {
 		if _, err = tx.ExecContext(ctx, `
 			INSERT INTO daily_platform_summary
-				(app_id, day, platform, dau, wau, mau, total, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			appID, day, p.Platform, p.DAU, p.WAU, p.MAU, p.Total, now); err != nil {
+				(app_id, day, platform, dau, wau, mau, total, new_devices, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			appID, day, p.Platform, p.DAU, p.WAU, p.MAU, p.Total, p.NewDevices, now); err != nil {
 			return st, err
 		}
 	}
 	return st, tx.Commit()
 }
 
+// History merges saved summaries with new-device counts taken directly from
+// devices.first_day, so new_devices is correct for every day (including days
+// before the column existed and days the rollup has not written yet). A day
+// with new devices but no summary row appears with only new_devices set.
 func (s *Store) History(ctx context.Context, appID, since string) ([]store.Stats, error) {
 	return s.history(ctx, `
-		SELECT day, dau, wau, mau, total FROM daily_summary
-		WHERE app_id = ? AND day >= ? ORDER BY day`, appID, since)
+		WITH nd AS (
+			SELECT first_day AS day, COUNT(*) AS n FROM devices
+			WHERE app_id = ?1 AND first_day >= ?2
+			GROUP BY first_day
+		),
+		sm AS (
+			SELECT day, dau, wau, mau, total FROM daily_summary
+			WHERE app_id = ?1 AND day >= ?2
+		),
+		days AS (SELECT day FROM sm UNION SELECT day FROM nd)
+		SELECT days.day,
+			COALESCE(sm.dau, 0), COALESCE(sm.wau, 0), COALESCE(sm.mau, 0), COALESCE(sm.total, 0),
+			COALESCE(nd.n, 0)
+		FROM days
+		LEFT JOIN sm ON sm.day = days.day
+		LEFT JOIN nd ON nd.day = days.day
+		ORDER BY days.day`, appID, since)
 }
 
+// HistoryByPlatform is History for one platform. new_devices uses the
+// device's currently stored platform, matching StatsByPlatform.
 func (s *Store) HistoryByPlatform(ctx context.Context, appID, since, platform string) ([]store.Stats, error) {
 	return s.history(ctx, `
-		SELECT day, dau, wau, mau, total FROM daily_platform_summary
-		WHERE app_id = ? AND platform = ? AND day >= ? ORDER BY day`, appID, platform, since)
+		WITH nd AS (
+			SELECT first_day AS day, COUNT(*) AS n FROM devices
+			WHERE app_id = ?1 AND first_day >= ?2 AND platform = ?3
+			GROUP BY first_day
+		),
+		sm AS (
+			SELECT day, dau, wau, mau, total FROM daily_platform_summary
+			WHERE app_id = ?1 AND day >= ?2 AND platform = ?3
+		),
+		days AS (SELECT day FROM sm UNION SELECT day FROM nd)
+		SELECT days.day,
+			COALESCE(sm.dau, 0), COALESCE(sm.wau, 0), COALESCE(sm.mau, 0), COALESCE(sm.total, 0),
+			COALESCE(nd.n, 0)
+		FROM days
+		LEFT JOIN sm ON sm.day = days.day
+		LEFT JOIN nd ON nd.day = days.day
+		ORDER BY days.day`, appID, since, platform)
 }
 
 func (s *Store) history(ctx context.Context, query, appID string, args ...any) ([]store.Stats, error) {
@@ -284,7 +383,7 @@ func (s *Store) history(ctx context.Context, query, appID string, args ...any) (
 	out := []store.Stats{}
 	for rows.Next() {
 		st := store.Stats{AppID: appID}
-		if err := rows.Scan(&st.Day, &st.DAU, &st.WAU, &st.MAU, &st.Total); err != nil {
+		if err := rows.Scan(&st.Day, &st.DAU, &st.WAU, &st.MAU, &st.Total, &st.NewDevices); err != nil {
 			return nil, err
 		}
 		out = append(out, st)

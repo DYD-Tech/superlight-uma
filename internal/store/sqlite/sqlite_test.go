@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestStatsWindows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := store.Stats{AppID: "app", Day: "2026-03-31", DAU: 1, WAU: 2, MAU: 3, Total: 4}
+	want := store.Stats{AppID: "app", Day: "2026-03-31", DAU: 1, WAU: 2, MAU: 3, Total: 4, NewDevices: 1}
 	if got != want {
 		t.Fatalf("got %+v want %+v", got, want)
 	}
@@ -153,7 +154,7 @@ func TestPlatformBreakdownAndFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (store.Stats{AppID: "app", Day: "2026-03-31", DAU: 3, WAU: 4, MAU: 5, Total: 6}); got != want {
+	if want := (store.Stats{AppID: "app", Day: "2026-03-31", DAU: 3, WAU: 4, MAU: 5, Total: 6, NewDevices: 3}); got != want {
 		t.Fatalf("overall: got %+v want %+v", got, want)
 	}
 
@@ -162,9 +163,9 @@ func TestPlatformBreakdownAndFilter(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantPlats := []store.PlatformStat{
-		{Platform: "windows", DAU: 1, WAU: 2, MAU: 3, Total: 4},
-		{Platform: "", DAU: 1, WAU: 1, MAU: 1, Total: 1},
-		{Platform: "android", DAU: 1, WAU: 1, MAU: 1, Total: 1},
+		{Platform: "windows", DAU: 1, WAU: 2, MAU: 3, Total: 4, NewDevices: 1},
+		{Platform: "", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1},
+		{Platform: "android", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1},
 	}
 	if len(plats) != len(wantPlats) {
 		t.Fatalf("platforms: %+v", plats)
@@ -179,14 +180,14 @@ func TestPlatformBreakdownAndFilter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (store.Stats{AppID: "app", Day: "2026-03-31", DAU: 1, WAU: 2, MAU: 3, Total: 4}); win != want {
+	if want := (store.Stats{AppID: "app", Day: "2026-03-31", DAU: 1, WAU: 2, MAU: 3, Total: 4, NewDevices: 1}); win != want {
 		t.Fatalf("windows: got %+v want %+v", win, want)
 	}
 	empty, err := s.StatsByPlatform(ctx, "app", "2026-03-31", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (store.Stats{AppID: "app", Day: "2026-03-31", DAU: 1, WAU: 1, MAU: 1, Total: 1}); empty != want {
+	if want := (store.Stats{AppID: "app", Day: "2026-03-31", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1}); empty != want {
 		t.Fatalf("empty platform: got %+v want %+v", empty, want)
 	}
 	none, err := s.StatsByPlatform(ctx, "app", "2026-03-31", "linux")
@@ -236,7 +237,7 @@ func TestRollupPlatformHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(win) != 2 || win[0] != (store.Stats{AppID: "app", Day: "2026-01-01", DAU: 1, WAU: 1, MAU: 1, Total: 1}) {
+	if len(win) != 2 || win[0] != (store.Stats{AppID: "app", Day: "2026-01-01", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1}) {
 		t.Fatalf("windows day1: %+v", win)
 	}
 	if win[1] != (store.Stats{AppID: "app", Day: "2026-01-02", DAU: 1, WAU: 1, MAU: 1, Total: 1}) {
@@ -248,7 +249,7 @@ func TestRollupPlatformHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// android first appears on 2026-01-02, so only one summary row.
-	if len(andH) != 1 || andH[0] != (store.Stats{AppID: "app", Day: "2026-01-02", DAU: 1, WAU: 1, MAU: 1, Total: 1}) {
+	if len(andH) != 1 || andH[0] != (store.Stats{AppID: "app", Day: "2026-01-02", DAU: 1, WAU: 1, MAU: 1, Total: 1, NewDevices: 1}) {
 		t.Fatalf("android history: %+v", andH)
 	}
 
@@ -283,5 +284,189 @@ func TestRollupPlatformHistory(t *testing.T) {
 	}
 	if len(linux) != 1 || linux[0].DAU != 1 || linux[0].Total != 1 {
 		t.Fatalf("linux history after update: %+v", linux)
+	}
+}
+
+func TestNewDevices(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	// 2026-04-01: w1 (windows), a1 (android). 2026-04-03: w2 (windows), e1 (no platform).
+	// 2026-04-05: w1 again (not new), a2 (android). Nothing is rolled up yet.
+	hbMeta(t, s, "app", "w1", "2026-04-01", "1.0", "windows")
+	hbMeta(t, s, "app", "a1", "2026-04-01", "1.0", "android")
+	hbMeta(t, s, "app", "w2", "2026-04-03", "1.0", "windows")
+	hbMeta(t, s, "app", "e1", "2026-04-03", "", "")
+	hbMeta(t, s, "app", "w1", "2026-04-05", "1.0", "windows")
+	hbMeta(t, s, "app", "a2", "2026-04-05", "1.0", "android")
+	hbMeta(t, s, "other", "x1", "2026-04-05", "1.0", "windows")
+
+	// Live stats: only devices whose first_day is the day.
+	for _, c := range []struct {
+		day      string
+		platform *string
+		want     int64
+	}{
+		{"2026-04-01", nil, 2},
+		{"2026-04-02", nil, 0},
+		{"2026-04-03", nil, 2},
+		{"2026-04-05", nil, 1},
+		{"2026-04-03", ptr("windows"), 1},
+		{"2026-04-03", ptr(""), 1},
+		{"2026-04-05", ptr("windows"), 0},
+		{"2026-04-05", ptr("android"), 1},
+	} {
+		var st store.Stats
+		var err error
+		if c.platform == nil {
+			st, err = s.Stats(ctx, "app", c.day)
+		} else {
+			st, err = s.StatsByPlatform(ctx, "app", c.day, *c.platform)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.NewDevices != c.want {
+			t.Errorf("new_devices %s platform=%v: got %d want %d", c.day, c.platform, st.NewDevices, c.want)
+		}
+	}
+	plats, err := s.PlatformBreakdown(ctx, "app", "2026-04-05")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotNew := map[string]int64{}
+	for _, p := range plats {
+		gotNew[p.Platform] = p.NewDevices
+	}
+	if gotNew["android"] != 1 || gotNew["windows"] != 0 || gotNew[""] != 0 || len(gotNew) != 3 {
+		t.Fatalf("breakdown new_devices: %+v", plats)
+	}
+
+	// History with no summaries at all: every first_day appears with only new_devices.
+	h, err := s.History(ctx, "app", "2026-04-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []store.Stats{
+		{AppID: "app", Day: "2026-04-01", NewDevices: 2},
+		{AppID: "app", Day: "2026-04-03", NewDevices: 2},
+		{AppID: "app", Day: "2026-04-05", NewDevices: 1},
+	}
+	if len(h) != len(want) {
+		t.Fatalf("history: %+v", h)
+	}
+	for i := range want {
+		if h[i] != want[i] {
+			t.Fatalf("history[%d]: got %+v want %+v", i, h[i], want[i])
+		}
+	}
+	// since is respected.
+	if h, _ := s.History(ctx, "app", "2026-04-02"); len(h) != 2 || h[0].Day != "2026-04-03" {
+		t.Fatalf("history since: %+v", h)
+	}
+
+	// Roll up only 04-05: that row gets real metrics, the others keep new_devices.
+	if _, err := s.Rollup(ctx, "app", "2026-04-05"); err != nil {
+		t.Fatal(err)
+	}
+	h, _ = s.History(ctx, "app", "2026-04-01")
+	if len(h) != 3 || h[2] != (store.Stats{AppID: "app", Day: "2026-04-05", DAU: 2, WAU: 5, MAU: 5, Total: 5, NewDevices: 1}) || h[0].NewDevices != 2 {
+		t.Fatalf("history after partial rollup: %+v", h)
+	}
+	// A summarised day with zero new devices still appears.
+	if _, err := s.Rollup(ctx, "app", "2026-04-04"); err != nil {
+		t.Fatal(err)
+	}
+	h, _ = s.History(ctx, "app", "2026-04-04")
+	if len(h) != 2 || h[0] != (store.Stats{AppID: "app", Day: "2026-04-04", DAU: 0, WAU: 4, MAU: 4, Total: 4, NewDevices: 0}) {
+		t.Fatalf("history zero-new day: %+v", h)
+	}
+
+	wh, err := s.HistoryByPlatform(ctx, "app", "2026-04-01", "windows")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantW := []store.Stats{
+		{AppID: "app", Day: "2026-04-01", NewDevices: 1},
+		{AppID: "app", Day: "2026-04-03", NewDevices: 1},
+		{AppID: "app", Day: "2026-04-04", DAU: 0, WAU: 2, MAU: 2, Total: 2, NewDevices: 0},
+		{AppID: "app", Day: "2026-04-05", DAU: 1, WAU: 2, MAU: 2, Total: 2, NewDevices: 0},
+	}
+	if len(wh) != len(wantW) {
+		t.Fatalf("windows history: %+v", wh)
+	}
+	for i := range wantW {
+		if wh[i] != wantW[i] {
+			t.Fatalf("windows history[%d]: got %+v want %+v", i, wh[i], wantW[i])
+		}
+	}
+	eh, _ := s.HistoryByPlatform(ctx, "app", "2026-04-01", "")
+	if len(eh) != 3 || eh[0] != (store.Stats{AppID: "app", Day: "2026-04-03", NewDevices: 1}) {
+		t.Fatalf("empty platform history: %+v", eh)
+	}
+
+	// Rollup persists new_devices in both summary tables.
+	var n int64
+	if err := s.db.QueryRow(`SELECT new_devices FROM daily_summary WHERE app_id = 'app' AND day = '2026-04-05'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("daily_summary.new_devices = %d, %v", n, err)
+	}
+	if err := s.db.QueryRow(`SELECT new_devices FROM daily_platform_summary WHERE app_id = 'app' AND day = '2026-04-05' AND platform = 'android'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("daily_platform_summary.new_devices = %d, %v", n, err)
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// A database created before new_devices existed is migrated in place and
+// its existing summary rows are backfilled from devices.first_day.
+func TestMigrateAddsNewDevices(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE devices (app_id TEXT NOT NULL, device_id TEXT NOT NULL, first_seen INTEGER NOT NULL,
+			last_seen INTEGER NOT NULL, first_day TEXT NOT NULL, version TEXT NOT NULL DEFAULT '',
+			platform TEXT NOT NULL DEFAULT '', PRIMARY KEY (app_id, device_id)) WITHOUT ROWID`,
+		`CREATE TABLE daily_summary (app_id TEXT NOT NULL, day TEXT NOT NULL, dau INTEGER NOT NULL,
+			wau INTEGER NOT NULL, mau INTEGER NOT NULL, total INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+			PRIMARY KEY (app_id, day)) WITHOUT ROWID`,
+		`CREATE TABLE daily_platform_summary (app_id TEXT NOT NULL, day TEXT NOT NULL, platform TEXT NOT NULL,
+			dau INTEGER NOT NULL, wau INTEGER NOT NULL, mau INTEGER NOT NULL, total INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL, PRIMARY KEY (app_id, day, platform)) WITHOUT ROWID`,
+		`INSERT INTO devices VALUES ('app','d1',0,0,'2026-02-01','','mac'), ('app','d2',0,0,'2026-02-01','',''),
+			('app','d3',0,0,'2026-02-02','','mac')`,
+		`INSERT INTO daily_summary VALUES ('app','2026-02-01',2,2,2,2,0), ('app','2026-02-02',1,3,3,3,0)`,
+		`INSERT INTO daily_platform_summary VALUES ('app','2026-02-01','mac',1,1,1,1,0), ('app','2026-02-01','',1,1,1,1,0)`,
+	} {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old.Close()
+
+	for i := 0; i < 2; i++ { // second Open must be a no-op
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var a, b, c int64
+		if err := s.db.QueryRow(`SELECT
+			(SELECT new_devices FROM daily_summary WHERE day = '2026-02-01'),
+			(SELECT new_devices FROM daily_summary WHERE day = '2026-02-02'),
+			(SELECT new_devices FROM daily_platform_summary WHERE day = '2026-02-01' AND platform = 'mac')`).Scan(&a, &b, &c); err != nil {
+			t.Fatal(err)
+		}
+		if a != 2 || b != 1 || c != 1 {
+			t.Fatalf("open %d backfill: %d %d %d", i, a, b, c)
+		}
+		h, err := s.History(context.Background(), "app", "2026-01-01")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(h) != 2 || h[0].NewDevices != 2 || h[0].DAU != 2 || h[1].NewDevices != 1 || h[1].Total != 3 {
+			t.Fatalf("open %d history: %+v", i, h)
+		}
+		s.Close()
 	}
 }

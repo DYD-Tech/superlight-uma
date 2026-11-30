@@ -14,7 +14,9 @@ const SERIES = [
   { key: "wau", label: "WAU", color: "var(--s-wau)" },
   { key: "mau", label: "MAU", color: "var(--s-mau)" },
   { key: "total", label: "总设备", color: "var(--s-total)" },
+  { key: "new_devices", label: "新增", color: "var(--s-new)" },
 ];
+const METRICS = ["dau", "wau", "mau", "total", "new_devices"];
 
 const $ = (id) => document.getElementById(id);
 
@@ -26,6 +28,7 @@ const CHARTS = [
   { id: "chart-wau", key: "wau", from: "wau" },
   { id: "chart-mau", key: "mau", from: "mau" },
   { id: "chart-total", key: "total", from: "daily" },
+  { id: "chart-new", key: "new_devices", from: "daily" },
 ];
 
 const state = {
@@ -157,7 +160,7 @@ function renderTable(rows) {
   if (!rows.length) {
     const tr = tbody.insertRow();
     const td = tr.insertCell();
-    td.colSpan = 5;
+    td.colSpan = 1 + METRICS.length;
     td.className = "empty";
     td.textContent = "暂无数据";
     return;
@@ -165,12 +168,12 @@ function renderTable(rows) {
   for (const r of [...rows].reverse()) {
     const tr = tbody.insertRow();
     tr.insertCell().textContent = r.day;
-    for (const k of ["dau", "wau", "mau", "total"]) tr.insertCell().textContent = fmt.format(r[k]);
+    for (const k of METRICS) tr.insertCell().textContent = fmt.format(r[k] ?? 0);
   }
 }
 
 function renderCards(st) {
-  for (const k of ["dau", "wau", "mau", "total"]) $(`v-${k}`).textContent = st ? fmt.format(st[k]) : "–";
+  for (const k of METRICS) $(`v-${k}`).textContent = st ? fmt.format(st[k] ?? 0) : "–";
 }
 
 function platformLabel(platform) {
@@ -245,6 +248,7 @@ function renderPlatforms() {
       ["今日 DAU", p.dau],
       ["7日 WAU", p.wau],
       ["30日 MAU", p.mau],
+      ["今日新增", p.new_devices ?? 0],
     ]) {
       const item = document.createElement("span");
       item.textContent = `${label} ${fmt.format(value)}`;
