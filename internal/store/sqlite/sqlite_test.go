@@ -133,6 +133,63 @@ func hbMeta(t *testing.T, s *Store, app, dev, d, version, platform string) {
 	}
 }
 
+func TestRawHeartbeatLog(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	// Same device, same day, two versions; another device without metadata;
+	// an old report that will fall outside activity retention.
+	hbMeta(t, s, "app", "d1", "2026-04-10", "1.0", "windows")
+	hbMeta(t, s, "app", "d1", "2026-04-10", "1.1", "windows")
+	hbMeta(t, s, "app", "d2", "2026-04-10", "", "")
+	hbMeta(t, s, "app", "d3", "2026-01-01", "0.9", "android")
+	hbMeta(t, s, "other", "d1", "2026-04-10", "2.0", "mac")
+
+	raw, err := s.RawHeartbeats(ctx, "app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := day(t, "2026-04-10").Unix()
+	want := []RawHeartbeat{
+		{At: at, AppID: "app", DeviceID: "d1", Version: "1.0", Platform: "windows"},
+		{At: at, AppID: "app", DeviceID: "d1", Version: "1.1", Platform: "windows"},
+		{At: at, AppID: "app", DeviceID: "d2"},
+		{At: day(t, "2026-01-01").Unix(), AppID: "app", DeviceID: "d3", Version: "0.9", Platform: "android"},
+	}
+	if len(raw) != len(want) {
+		t.Fatalf("raw: %+v", raw)
+	}
+	for i := range want {
+		want[i].ID = raw[i].ID
+		if raw[i] != want[i] {
+			t.Errorf("raw[%d] = %+v want %+v", i, raw[i], want[i])
+		}
+	}
+	if all, _ := s.RawHeartbeats(ctx, ""); len(all) != 5 {
+		t.Fatalf("all apps: %d rows", len(all))
+	}
+
+	// Activity is still deduplicated per device per day.
+	var act int64
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM daily_activity WHERE app_id='app' AND day='2026-04-10'`).Scan(&act); err != nil {
+		t.Fatal(err)
+	}
+	if act != 2 {
+		t.Fatalf("activity rows: %d", act)
+	}
+	st, _ := s.Stats(ctx, "app", "2026-04-10")
+	if st.DAU != 2 || st.Total != 3 || st.NewDevices != 2 {
+		t.Fatalf("stats: %+v", st)
+	}
+
+	// Pruning activity never touches the raw log.
+	if _, err := s.PruneActivity(ctx, "2026-04-01"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.RawHeartbeats(ctx, "app"); len(after) != 4 {
+		t.Fatalf("raw rows after prune: %d", len(after))
+	}
+}
+
 func TestPlatformBreakdownAndFilter(t *testing.T) {
 	s := openTest(t)
 	ctx := context.Background()
@@ -466,6 +523,17 @@ func TestMigrateAddsNewDevices(t *testing.T) {
 		}
 		if len(h) != 2 || h[0].NewDevices != 2 || h[0].DAU != 2 || h[1].NewDevices != 1 || h[1].Total != 3 {
 			t.Fatalf("open %d history: %+v", i, h)
+		}
+		// The raw log table is added empty: nothing is synthesized from devices.
+		raw, err := s.RawHeartbeats(context.Background(), "")
+		if err != nil {
+			t.Fatalf("open %d raw: %v", i, err)
+		}
+		if len(raw) != i {
+			t.Fatalf("open %d raw rows: %d", i, len(raw))
+		}
+		if i == 0 {
+			hbMeta(t, s, "app", "d1", "2026-02-03", "1.0", "mac")
 		}
 		s.Close()
 	}

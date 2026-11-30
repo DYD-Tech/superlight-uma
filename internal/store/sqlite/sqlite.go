@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS daily_platform_summary (
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS daily_platform_summary_platform
 	ON daily_platform_summary (app_id, platform, day);
+
+-- heartbeats is the raw log: one row per accepted heartbeat, exactly the
+-- normalized fields the client sent plus the server receive time (unix
+-- seconds, UTC). Never pruned. No IP or other request metadata is stored.
+CREATE TABLE IF NOT EXISTS heartbeats (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	at        INTEGER NOT NULL,
+	app_id    TEXT    NOT NULL,
+	device_id TEXT    NOT NULL,
+	version   TEXT    NOT NULL DEFAULT '',
+	platform  TEXT    NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS heartbeats_app_at ON heartbeats (app_id, at);
+CREATE INDEX IF NOT EXISTS heartbeats_app_device_at ON heartbeats (app_id, device_id, at);
 `
 
 // Store is a SQLite-backed store.Store.
@@ -153,6 +167,11 @@ func (s *Store) RecordHeartbeat(ctx context.Context, hb store.Heartbeat) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO heartbeats (at, app_id, device_id, version, platform) VALUES (?, ?, ?, ?, ?)`,
+		ts, hb.AppID, hb.DeviceID, hb.Version, hb.Platform); err != nil {
+		return fmt.Errorf("insert heartbeat: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO devices (app_id, device_id, first_seen, last_seen, first_day, version, platform)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -169,6 +188,37 @@ func (s *Store) RecordHeartbeat(ctx context.Context, hb store.Heartbeat) error {
 		return fmt.Errorf("insert activity: %w", err)
 	}
 	return tx.Commit()
+}
+
+// RawHeartbeat is one stored row of the raw heartbeat log.
+type RawHeartbeat struct {
+	ID       int64
+	At       int64
+	AppID    string
+	DeviceID string
+	Version  string
+	Platform string
+}
+
+// RawHeartbeats returns the raw log rows for appID ("" = all apps) in insert
+// order. Intended for tests and offline analysis; not used by the HTTP API.
+func (s *Store) RawHeartbeats(ctx context.Context, appID string) ([]RawHeartbeat, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, at, app_id, device_id, version, platform FROM heartbeats
+		WHERE ?1 = '' OR app_id = ?1 ORDER BY id`, appID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RawHeartbeat
+	for rows.Next() {
+		var r RawHeartbeat
+		if err := rows.Scan(&r.ID, &r.At, &r.AppID, &r.DeviceID, &r.Version, &r.Platform); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) Stats(ctx context.Context, appID, day string) (store.Stats, error) {

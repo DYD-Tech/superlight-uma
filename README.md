@@ -31,11 +31,14 @@ A stats service that does one thing: **count how many devices are using your app
 - Generic reporting endpoint: any app (desktop, mobile, web, CLI…) can integrate; data is separated by `app_id`
 - Allow-list: only `app_id`s registered in the instance configuration are accepted, which prevents spam
 - A device is counted once per day no matter how many times it reports
-- Storage does not grow without bound:
-  - `daily_activity` (which devices were active on which day) keeps only the last 31 days and is cleaned up automatically
+- What is stored:
+  - `heartbeats`: the raw log. **Every accepted heartbeat is kept in full**, one row per report: server receive time (`at`, unix seconds UTC) plus the four reported fields `app_id`, `device_id`, `version`, `platform`, normalized the same way as everywhere else (UUID lowercased, version trimmed, platform trimmed and lowercased; omitted fields stored as `""`). Repeated reports on the same day are all kept. No IP or other request metadata. Never pruned, so anything (per-day versions, version upgrades of one UUID, report frequency) can be recomputed from it later
+  - `daily_activity` (which devices were active on which day, used for DAU/WAU/MAU) keeps only the last 31 days and is cleaned up automatically
   - `daily_summary` (daily DAU/WAU/MAU/total/new devices) is kept forever for historical trends
   - `daily_platform_summary` (the same numbers, split by platform) is kept forever
-  - `devices` (one row per device: first / last seen, latest version and platform)
+  - `devices` (one row per device: first / last seen, latest non-empty version and platform)
+  - The current counts are still computed from `devices` / `daily_activity`, written in the same transaction as the raw row, so their numbers and meaning are unchanged
+  - The raw log starts when a server with this table is first deployed. Earlier history is not reconstructed: older versions only kept each device's latest version and per-day activity without versions, so the version a device used on a past day, or whether a UUID changed version, cannot be recovered for that period. Nothing is synthesized from `devices`
 - SQLite by default (pure-Go driver `modernc.org/sqlite`); the storage layer is an interface and can be swapped for Postgres etc.
 - Admin endpoints can be protected with an admin key (Bearer token), or left open with no key
 - Per-IP rate limiting, request size limit, configurable CORS, health check, graceful shutdown
@@ -355,7 +358,7 @@ The database lives at `/data/uma.db` inside the container; always mount a volume
 
 - Put an HTTPS reverse proxy (Caddy / Nginx) in front and set `UMA_TRUST_PROXY=true`
 - SQLite needs only a single instance; back up `uma.db` regularly (e.g. `sqlite3 uma.db ".backup backup.db"`)
-- Storage size: detail rows ≈ active devices × 31 days, plus one row per device; 1 million devices take a few tens of MB
+- Storage size: activity rows ≈ active devices × 31 days, plus one row per device, plus one raw `heartbeats` row (~100 bytes with indexes) per accepted report, kept forever. With one report per device per day that is roughly 35 MB per year per 1,000 daily active devices; archive or delete old `heartbeats` rows yourself if needed
 - If the service is down for more than a day, daily summaries for the downtime are not back-filled (live `/v1/stats` is unaffected)
 
 ## Dashboard (web/, Cloudflare Pages)

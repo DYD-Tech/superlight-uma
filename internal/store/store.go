@@ -62,7 +62,9 @@ type VersionStat struct {
 
 // Store persists heartbeats and aggregates.
 type Store interface {
-	// RecordHeartbeat upserts the device and marks it active on the heartbeat's day.
+	// RecordHeartbeat appends the heartbeat to the raw log (every call, never
+	// deduplicated), upserts the device and marks it active on the
+	// heartbeat's day, all in one transaction.
 	RecordHeartbeat(ctx context.Context, hb Heartbeat) error
 	// Stats computes live stats for appID as of day (inclusive windows of 1/7/30 days).
 	Stats(ctx context.Context, appID, day string) (Stats, error)

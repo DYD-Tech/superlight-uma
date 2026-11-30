@@ -21,6 +21,7 @@ const adminKey = "test-admin-key-123456"
 
 type fixture struct {
 	srv *Server
+	st  *sqlite.Store
 	h   http.Handler
 	now time.Time
 }
@@ -40,7 +41,7 @@ func newFixture(t *testing.T, mod func(*config.Config)) *fixture {
 	if mod != nil {
 		mod(&cfg)
 	}
-	f := &fixture{now: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)}
+	f := &fixture{st: st, now: time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)}
 	f.srv = New(cfg, st, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.srv.Now = func() time.Time { return f.now }
 	f.h = f.srv.Handler()
@@ -112,6 +113,71 @@ func TestHeartbeatValidation(t *testing.T) {
 	}
 	if rec := f.do("GET", "/v1/heartbeat", "", nil); rec.Code != http.StatusMethodNotAllowed {
 		t.Errorf("GET heartbeat: %d", rec.Code)
+	}
+}
+
+func TestHeartbeatRawLog(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	rejected := []string{
+		`{"app_id":"evil","device_id":"` + dev1 + `","version":"1.0","platform":"windows"}`,
+		`{"device_id":"` + dev1 + `"}`,
+		`{"app_id":"dyd-browser","device_id":"not-a-uuid"}`,
+		`{"app_id":"dyd-browser","device_id":"{` + dev1 + `}"}`,
+		`{`,
+		`{"app_id":"dyd-browser","device_id":"` + dev1 + `","version":"` + strings.Repeat("x", 65) + `"}`,
+		`{"app_id":"dyd-browser","device_id":"` + dev1 + `","pad":"` + strings.Repeat("x", 5000) + `"}`,
+	}
+	for _, b := range rejected {
+		if rec := f.do("POST", "/v1/heartbeat", b, nil); rec.Code == http.StatusNoContent {
+			t.Fatalf("expected rejection for %s", b)
+		}
+	}
+	if raw, err := f.st.RawHeartbeats(ctx, ""); err != nil || len(raw) != 0 {
+		t.Fatalf("rejected heartbeats stored: %v %+v", err, raw)
+	}
+
+	// Same device, same day, version changes; then a report with no metadata.
+	f.beatBody(t, dev1, `{"app_id":"dyd-browser","device_id":"`+strings.ToUpper(dev1)+`","version":" 0.6.5 ","platform":" Android "}`)
+	f.now = f.now.Add(time.Hour)
+	f.beatBody(t, dev1, `{"app_id":"dyd-browser","device_id":"`+dev1+`","version":"0.6.6","platform":"android"}`)
+	f.now = f.now.Add(time.Minute)
+	f.beatBody(t, dev1, `{"app_id":"dyd-browser","device_id":"`+dev1+`"}`)
+
+	raw, err := f.st.RawHeartbeats(ctx, "dyd-browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC).Unix()
+	want := []sqlite.RawHeartbeat{
+		{ID: raw[0].ID, At: start, AppID: "dyd-browser", DeviceID: dev1, Version: "0.6.5", Platform: "android"},
+		{At: start + 3600, AppID: "dyd-browser", DeviceID: dev1, Version: "0.6.6", Platform: "android"},
+		{At: start + 3660, AppID: "dyd-browser", DeviceID: dev1, Version: "", Platform: ""},
+	}
+	if len(raw) != len(want) {
+		t.Fatalf("raw rows: %+v", raw)
+	}
+	for i := range want {
+		want[i].ID = raw[i].ID
+		if raw[i] != want[i] {
+			t.Errorf("raw[%d] = %+v want %+v", i, raw[i], want[i])
+		}
+	}
+
+	// Counting is unchanged: one active device, latest non-empty version kept.
+	st, err := f.st.Stats(ctx, "dyd-browser", "2026-11-25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.DAU != 1 || st.WAU != 1 || st.MAU != 1 || st.Total != 1 || st.NewDevices != 1 {
+		t.Fatalf("stats: %+v", st)
+	}
+	vs, err := f.st.VersionBreakdown(ctx, "dyd-browser", "2026-11-25", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vs) != 1 || vs[0].Version != "0.6.6" || vs[0].DAU != 1 {
+		t.Fatalf("versions: %+v", vs)
 	}
 }
 
