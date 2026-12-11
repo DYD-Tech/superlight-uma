@@ -142,9 +142,23 @@ button.ghost { background: transparent; }
 .card:nth-child(3) { --c: var(--s-mau); }
 .card:nth-child(4) { --c: var(--s-total); }
 .card:nth-child(5) { --c: var(--s-new); }
-.card h2 { font-size: 13px; color: var(--muted); font-weight: 500; }
+'/* Name and range caption share one line; the caption wraps under the name when the card is narrow. */
+.card h2 {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px;
+  font-size: 13px; color: var(--muted); font-weight: 500; line-height: 1.35;
+}
+.card .card-name { white-space: nowrap; }
 .card .value { font-size: 30px; font-weight: 700; margin: 6px 0 0; font-variant-numeric: tabular-nums; letter-spacing: -.5px; }
-.card .hint { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.card .hint { margin: 0; font-size: 11px; font-weight: 400; color: var(--muted); opacity: .85; white-space: nowrap; }
+/* Per-platform breakdown of the card's metric: plain text, wraps onto more lines if needed. */
+.card .card-platforms {
+  display: flex; flex-wrap: wrap; gap: 2px 10px;
+  margin: 6px 0 0; font-size: 12px; color: var(--muted);
+  font-variant-numeric: tabular-nums; line-height: 1.4;
+}
+.card .card-platforms > span { white-space: nowrap; }
+.card .card-platforms .plat-name { color: var(--text); }
+.card .card-platforms .plat-n { font-weight: 600; }
 
 .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 .segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
@@ -246,6 +260,9 @@ td.empty { text-align: center; color: var(--muted); padding: 24px; }
   .cards { grid-template-columns: repeat(2, 1fr); }
   .cards .card:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .card .value { font-size: 24px; }
+  .card { padding: 12px; }
+  .card h2 { font-size: 12px; }
+  .card .hint { font-size: 10.5px; }
   .content { padding: 12px; }
   .topbar { padding: 10px 12px; }
   .toolbar { min-width: 0; flex-basis: 100%; }
