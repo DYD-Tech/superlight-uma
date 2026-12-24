@@ -165,6 +165,28 @@ Authorization: Bearer <UMA_ADMIN_KEY>
 
 可选查询参数 `platform`（会去掉首尾空格并转成小写，≤64 字符）。不传时，顶层数字是全平台合计；传入时则只统计该平台；`?platform=`（空值）表示筛选未填写平台的设备。超过 64 字符返回 400。
 
+### 国家/地区分布
+
+每次心跳到达时，服务器在内存里把客户端 IP 解析成两位国家代码（ISO 3166-1 alpha-2，如 `US`、`GB`、`CN`），**只保存国家代码，不保存也不记录 IP**。解析顺序：
+
+1. 请求经 Cloudflare 到达反向代理时（反向代理看到的连接地址属于 Cloudflare 网段），使用 Cloudflare 加的 `CF-IPCountry` 请求头；`XX`、`T1` 视为未知。直接连到源站的客户端伪造的该请求头会被忽略。
+2. 否则（或请求头不可用时）用本地离线国家库（MMDB，例如免费的 DB-IP Country Lite）查询真实客户端 IP；经 Cloudflare 时真实 IP 取 `CF-Connecting-IP`。
+
+都无法识别时国家存为 `""`（未知），心跳照常接受。国家代码写入 `heartbeats.country`；`devices.country` 保存该设备最近一次识别出的国家（识别失败不会覆盖已知国家）。旧数据库启动时自动补上这两列。
+
+`/v1/stats` 新增 `countries` 数组，结构与 `versions` 相同（`country`、`dau`、`wau`、`mau`、`total`、`new_devices`），同样跟随平台筛选，`""` 表示未知。
+
+离线国家库：
+
+```sh
+# 下载 DB-IP Country Lite（CC BY 4.0，需注明来源 IP Geolocation by DB-IP）
+curl -sSfL -o dbip-country-lite.mmdb.gz https://download.db-ip.com/free/dbip-country-lite-$(date -u +%Y-%m).mmdb.gz
+gunzip dbip-country-lite.mmdb.gz
+sudo install -m 0644 -o root -g root dbip-country-lite.mmdb /var/lib/superlight-uma/country.mmdb
+```
+
+默认路径 `/var/lib/superlight-uma/country.mmdb` 存在时自动加载；也可用 `GEOIP_DB_PATH`（或 `-geoip-db`）指定其他路径，设为 `off` 关闭。DB-IP 每月更新，建议定期替换文件后重启服务。
+
 ### 查询历史趋势（设置了管理密钥时需要）
 
 ```

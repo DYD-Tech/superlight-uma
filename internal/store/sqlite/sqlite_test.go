@@ -636,3 +636,150 @@ func TestVersionBreakdown(t *testing.T) {
 		t.Fatal("expected bad day error")
 	}
 }
+
+func TestCountryStoredAndKept(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	at := day(t, "2026-05-01")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: "d", Platform: "android", Country: "GB", At: at}))
+	// A later heartbeat whose country could not be resolved must not wipe GB.
+	must(s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: "d", At: at.Add(time.Hour)}))
+	var c string
+	must(s.db.QueryRow(`SELECT country FROM devices`).Scan(&c))
+	if c != "GB" {
+		t.Fatalf("device country after empty: %q", c)
+	}
+	// A device first seen without a country gets it on a later heartbeat.
+	must(s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: "e", At: at}))
+	must(s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: "e", Country: "JP", At: at.Add(time.Hour)}))
+	must(s.db.QueryRow(`SELECT country FROM devices WHERE device_id = 'e'`).Scan(&c))
+	if c != "JP" {
+		t.Fatalf("device e country: %q", c)
+	}
+	// Travel: latest resolved country wins.
+	must(s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: "d", Country: "US", At: at.Add(2 * time.Hour)}))
+	must(s.db.QueryRow(`SELECT country FROM devices WHERE device_id = 'd'`).Scan(&c))
+	if c != "US" {
+		t.Fatalf("device d country after move: %q", c)
+	}
+	raw, err := s.RawHeartbeats(ctx, "a")
+	must(err)
+	want := []string{"GB", "", "", "JP", "US"}
+	if len(raw) != len(want) {
+		t.Fatalf("raw rows: %+v", raw)
+	}
+	for i := range want {
+		if raw[i].Country != want[i] {
+			t.Errorf("raw[%d].Country = %q, want %q", i, raw[i].Country, want[i])
+		}
+	}
+
+	all, err := s.CountryBreakdown(ctx, "a", "2026-05-01", "", false)
+	must(err)
+	if len(all) != 2 {
+		t.Fatalf("countries: %+v", all)
+	}
+}
+
+func TestCountryBreakdown(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	rec := func(dev, d, platform, country string) {
+		t.Helper()
+		if err := s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: dev, Platform: platform, Country: country, At: day(t, d)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec("d1", "2026-05-01", "android", "CN")
+	rec("d2", "2026-05-01", "windows", "CN")
+	rec("d3", "2026-04-10", "android", "US")
+	rec("d3", "2026-05-01", "android", "")
+	rec("d4", "2026-05-01", "android", "")
+
+	got, err := s.CountryBreakdown(ctx, "a", "2026-05-01", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// d3 was last resolved to US on 04-10; its unresolved heartbeat on 05-01 keeps US.
+	var sum store.Stats
+	for _, c := range got {
+		sum.DAU += c.DAU
+		sum.WAU += c.WAU
+		sum.MAU += c.MAU
+		sum.Total += c.Total
+		sum.NewDevices += c.NewDevices
+	}
+	st, _ := s.Stats(ctx, "a", "2026-05-01")
+	if sum.DAU != st.DAU || sum.WAU != st.WAU || sum.MAU != st.MAU || sum.Total != st.Total || sum.NewDevices != st.NewDevices {
+		t.Fatalf("country sums %+v != stats %+v", sum, st)
+	}
+	names := map[string]int64{}
+	for _, c := range got {
+		names[c.Country] = c.Total
+	}
+	if names["CN"] != 2 || names["US"] != 1 || names[""] != 1 || len(got) != 3 {
+		t.Fatalf("countries: %+v", got)
+	}
+	if got[0].Country != "CN" {
+		t.Fatalf("order: %+v", got)
+	}
+
+	win, err := s.CountryBreakdown(ctx, "a", "2026-05-01", "windows", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(win) != 1 || win[0].Country != "CN" || win[0].Total != 1 {
+		t.Fatalf("windows countries: %+v", win)
+	}
+}
+
+func TestMigrateAddsCountry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "old.db")
+	old, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TABLE devices (app_id TEXT NOT NULL, device_id TEXT NOT NULL, first_seen INTEGER NOT NULL,
+			last_seen INTEGER NOT NULL, first_day TEXT NOT NULL, version TEXT NOT NULL DEFAULT '',
+			platform TEXT NOT NULL DEFAULT '', PRIMARY KEY (app_id, device_id)) WITHOUT ROWID`,
+		`CREATE TABLE heartbeats (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, app_id TEXT NOT NULL,
+			device_id TEXT NOT NULL, version TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '')`,
+		`INSERT INTO devices VALUES ('app','d1',0,0,'2026-02-01','1.0','mac')`,
+		`INSERT INTO heartbeats (at, app_id, device_id, version, platform) VALUES (1, 'app', 'd1', '1.0', 'mac')`,
+	} {
+		if _, err := old.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old.Close()
+
+	for i := 0; i < 2; i++ { // second Open must be a no-op
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, table := range []string{"devices", "heartbeats"} {
+			has, err := hasColumn(s.db, table, "country")
+			if err != nil || !has {
+				t.Fatalf("open %d: %s.country missing (%v)", i, table, err)
+			}
+		}
+		var nd, nh int64
+		var cd, ch string
+		if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM devices), (SELECT COUNT(*) FROM heartbeats),
+			(SELECT country FROM devices), (SELECT country FROM heartbeats)`).Scan(&nd, &nh, &cd, &ch); err != nil {
+			t.Fatal(err)
+		}
+		if nd != 1 || nh != 1 || cd != "" || ch != "" {
+			t.Fatalf("open %d: rows %d %d countries %q %q", i, nd, nh, cd, ch)
+		}
+		s.Close()
+	}
+}

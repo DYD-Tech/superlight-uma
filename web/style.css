@@ -225,6 +225,9 @@ button.ghost { background: transparent; }
   display: grid; gap: 6px; padding: 10px 12px;
   border: 1px solid var(--border); border-radius: 10px;
 }
+.country-list { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+.country-row .platform-name { font-family: inherit; }
+.country-list > .notice { margin: 0; grid-column: 1 / -1; }
 .version-row .platform-name { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 14px; word-break: break-all; }
 .version-row.unset .platform-name { font-family: inherit; color: var(--muted); }
 .version-row .platform-bar > i { background: var(--c, var(--accent)); }
@@ -283,4 +286,5 @@ td.empty { text-align: center; color: var(--muted); padding: 24px; }
   .charts { grid-template-columns: 1fr; }
   .chart, .charts .chart { height: 220px; }
   .panel { padding: 14px; }
+  .country-list { grid-template-columns: 1fr; }
 }

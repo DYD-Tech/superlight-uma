@@ -21,6 +21,10 @@ type Heartbeat struct {
 	Version  string
 	Platform string
 	At       time.Time
+	// Country is the 2-letter ISO 3166-1 alpha-2 country code resolved from the
+	// client IP when the heartbeat arrived, or "" if unknown. The IP itself is
+	// never stored.
+	Country string
 }
 
 // Stats is the active-device snapshot for one app on one day.
@@ -60,6 +64,20 @@ type VersionStat struct {
 	NewDevices int64 `json:"new_devices"`
 }
 
+// CountryStat is the active-device snapshot for one country of an app on one
+// day. Country is each device's latest resolved country (devices.country);
+// "" means the country is unknown (e.g. devices last seen before country
+// tracking started).
+type CountryStat struct {
+	Country string `json:"country"`
+	DAU     int64  `json:"dau"`
+	WAU     int64  `json:"wau"`
+	MAU     int64  `json:"mau"`
+	Total   int64  `json:"total"`
+	// NewDevices is the number of devices of this country first seen on the day.
+	NewDevices int64 `json:"new_devices"`
+}
+
 // Store persists heartbeats and aggregates.
 type Store interface {
 	// RecordHeartbeat appends the heartbeat to the raw log (every call, never
@@ -79,6 +97,9 @@ type Store interface {
 	// platform matched exactly, including ""). Per-metric sums equal the
 	// corresponding Stats fields. Ordered by total descending, then version.
 	VersionBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]VersionStat, error)
+	// CountryBreakdown is VersionBreakdown grouped by devices.country instead of
+	// version, with the same device sets, filter semantics and ordering.
+	CountryBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]CountryStat, error)
 	// Rollup computes stats for appID on day and saves them as the daily
 	// summary (overall and per-platform).
 	Rollup(ctx context.Context, appID, day string) (Stats, error)

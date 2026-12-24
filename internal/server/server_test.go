@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/DYD-Tech/superlight-uma/internal/config"
+	"github.com/DYD-Tech/superlight-uma/internal/geoip"
 	"github.com/DYD-Tech/superlight-uma/internal/store"
 	"github.com/DYD-Tech/superlight-uma/internal/store/sqlite"
 )
@@ -663,5 +665,87 @@ func TestStatsVersions(t *testing.T) {
 	}
 	if none := get("&platform=linux"); len(none.Versions) != 0 {
 		t.Fatalf("linux versions: %+v", none.Versions)
+	}
+}
+
+func TestHeartbeatCountryAndStatsCountries(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) { c.TrustProxy = true })
+	ctx := context.Background()
+	path := os.Getenv("GEOIP_TEST_DB")
+	if path == "" {
+		path = "/workspace/uma-geoip/dbip-country-lite-2026-12.mmdb"
+	}
+	if _, err := os.Stat(path); err == nil {
+		g, err := geoip.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { g.Close() })
+		f.srv.SetGeoIP(g)
+	}
+
+	beat := func(dev string, hdr map[string]string) {
+		t.Helper()
+		rec := f.do("POST", "/v1/heartbeat", `{"app_id":"dyd-browser","device_id":"`+dev+`","version":"1.0","platform":"android"}`, hdr)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("heartbeat: %d %s", rec.Code, rec.Body)
+		}
+	}
+	// Through Cloudflare: CF-IPCountry is used.
+	beat(dev1, map[string]string{"X-Forwarded-For": "104.22.1.1", "CF-IPCountry": "GB", "CF-Connecting-IP": "9.9.9.9"})
+	// Through Cloudflare without a usable country header: MMDB on CF-Connecting-IP.
+	beat(dev2, map[string]string{"X-Forwarded-For": "172.67.1.1", "CF-IPCountry": "XX", "CF-Connecting-IP": "8.8.8.8"})
+	// Direct client spoofing CF-IPCountry, from a private address: unknown.
+	beat(dev3, map[string]string{"X-Forwarded-For": "10.1.2.3", "CF-IPCountry": "FR"})
+	// dev1 later reports from an unresolvable address: keeps GB.
+	beat(dev1, map[string]string{"X-Forwarded-For": "10.1.2.3"})
+
+	raw, err := f.st.RawHeartbeats(ctx, "dyd-browser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasDB := f.srv.geo != nil
+	want := []string{"GB", "US", "", ""}
+	if !hasDB {
+		want[1] = ""
+	}
+	if len(raw) != len(want) {
+		t.Fatalf("raw: %+v", raw)
+	}
+	for i := range want {
+		if raw[i].Country != want[i] {
+			t.Errorf("raw[%d].Country = %q want %q", i, raw[i].Country, want[i])
+		}
+	}
+
+	rec := f.do("GET", "/v1/stats?app_id=dyd-browser", "", auth)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"countries":[`) {
+		t.Fatalf("stats: %d %s", rec.Code, rec.Body)
+	}
+	var st statsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	var sum int64
+	got := map[string]int64{}
+	for _, c := range st.Countries {
+		sum += c.Total
+		got[c.Country] = c.Total
+	}
+	if sum != st.Total || st.Total != 3 {
+		t.Fatalf("countries %+v total %d", st.Countries, st.Total)
+	}
+	if got["GB"] != 1 {
+		t.Fatalf("countries: %+v", st.Countries)
+	}
+	if hasDB && got["US"] != 1 {
+		t.Fatalf("countries: %+v", st.Countries)
+	}
+	rec = f.do("GET", "/v1/stats?app_id=dyd-browser&platform=windows", "", auth)
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.Countries) != 0 || !strings.Contains(rec.Body.String(), `"countries":[]`) {
+		t.Fatalf("filtered countries: %s", rec.Body)
 	}
 }

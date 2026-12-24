@@ -24,7 +24,11 @@ type Config struct {
 	CORSOrigins   []string      // allowed CORS origins: exact, "https://*.example" wildcard, or "*"; empty disables CORS
 	RollupEvery   time.Duration // how often to compute daily summaries and prune
 	RetentionDays int           // days of per-device activity to keep
+	GeoIPDBPath   string        // offline country MMDB path; "off" disables; empty = DefaultGeoIPDBPath if it exists
 }
+
+// DefaultGeoIPDBPath is used when GEOIP_DB_PATH is not set and the file exists.
+const DefaultGeoIPDBPath = "/var/lib/superlight-uma/country.mmdb"
 
 // Load parses args (without program name) using env as fallback.
 func Load(args []string, getenv func(string) string) (Config, error) {
@@ -48,6 +52,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	proxy := fs.String("trust-proxy", env("UMA_TRUST_PROXY", "false"), "trust X-Forwarded-For (env UMA_TRUST_PROXY)")
 	cors := fs.String("cors-origins", env("UMA_CORS_ORIGINS", ""), "comma-separated CORS origins, e.g. https://*.pages.dev,http://localhost:8000; * for any (env UMA_CORS_ORIGINS)")
 	every := fs.String("rollup-every", env("UMA_ROLLUP_EVERY", "1h"), "summary/prune interval (env UMA_ROLLUP_EVERY)")
+	geo := fs.String("geoip-db", env("GEOIP_DB_PATH", ""), "offline country MMDB for country stats; 'off' disables; empty = "+DefaultGeoIPDBPath+" if present (env GEOIP_DB_PATH)")
 	keep := fs.String("retention-days", env("UMA_RETENTION_DAYS", "31"), "days of activity rows to keep, min 31 (env UMA_RETENTION_DAYS)")
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -59,6 +64,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 		AllowedApps: splitList(*apps),
 		AdminKey:    *key,
 		CORSOrigins: splitList(*cors),
+		GeoIPDBPath: strings.TrimSpace(*geo),
 	}
 	var err error
 	if c.RateLimit, err = strconv.ParseFloat(*rl, 64); err != nil || c.RateLimit < 0 {

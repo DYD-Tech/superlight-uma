@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/DYD-Tech/superlight-uma/internal/config"
+	"github.com/DYD-Tech/superlight-uma/internal/geoip"
 	"github.com/DYD-Tech/superlight-uma/internal/server"
 	"github.com/DYD-Tech/superlight-uma/internal/store/sqlite"
 )
@@ -51,6 +53,27 @@ func run(log *slog.Logger) error {
 		log.Warn("UMA_ADMIN_KEY is empty: admin endpoints (/v1/stats, /v1/stats/history, /v1/apps) are open to anyone without a key")
 	}
 	srv := server.New(cfg, st, log)
+
+	// Offline country database. A missing or broken file never stops the
+	// service: countries then come only from Cloudflare's CF-IPCountry.
+	geoPath := cfg.GeoIPDBPath
+	if geoPath == "" {
+		if _, err := os.Stat(config.DefaultGeoIPDBPath); err == nil {
+			geoPath = config.DefaultGeoIPDBPath
+		}
+	}
+	if geoPath != "" && !strings.EqualFold(geoPath, "off") {
+		g, err := geoip.Open(geoPath)
+		if err != nil {
+			log.Warn("geoip database unavailable; country lookups use CF-IPCountry only", "path", geoPath, "err", err)
+		} else {
+			defer g.Close()
+			srv.SetGeoIP(g)
+			log.Info("geoip database loaded", "path", geoPath, "type", g.DatabaseType, "build_epoch", g.BuildEpoch)
+		}
+	} else {
+		log.Info("geoip database disabled; country lookups use CF-IPCountry only")
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           srv.Handler(),

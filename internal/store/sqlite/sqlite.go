@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS devices (
 	first_day  TEXT    NOT NULL,
 	version    TEXT    NOT NULL DEFAULT '',
 	platform   TEXT    NOT NULL DEFAULT '',
+	country    TEXT    NOT NULL DEFAULT '',
 	PRIMARY KEY (app_id, device_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS devices_first_day ON devices (app_id, first_day);
@@ -60,14 +61,16 @@ CREATE INDEX IF NOT EXISTS daily_platform_summary_platform
 
 -- heartbeats is the raw log: one row per accepted heartbeat, exactly the
 -- normalized fields the client sent plus the server receive time (unix
--- seconds, UTC). Never pruned. No IP or other request metadata is stored.
+-- seconds, UTC). Never pruned. No IP is stored; country is the 2-letter
+-- country code resolved from the client IP in memory ("" = unknown).
 CREATE TABLE IF NOT EXISTS heartbeats (
 	id        INTEGER PRIMARY KEY AUTOINCREMENT,
 	at        INTEGER NOT NULL,
 	app_id    TEXT    NOT NULL,
 	device_id TEXT    NOT NULL,
 	version   TEXT    NOT NULL DEFAULT '',
-	platform  TEXT    NOT NULL DEFAULT ''
+	platform  TEXT    NOT NULL DEFAULT '',
+	country   TEXT    NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS heartbeats_app_at ON heartbeats (app_id, at);
 CREATE INDEX IF NOT EXISTS heartbeats_app_device_at ON heartbeats (app_id, device_id, at);
@@ -115,6 +118,18 @@ func migrate(db *sql.DB) error {
 		}
 		if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN new_devices INTEGER NOT NULL DEFAULT 0`); err != nil {
 			return fmt.Errorf("add %s.new_devices: %w", table, err)
+		}
+	}
+	for _, table := range []string{"devices", "heartbeats"} {
+		has, err := hasColumn(db, table, "country")
+		if err != nil {
+			return err
+		}
+		if has {
+			continue
+		}
+		if _, err := db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN country TEXT NOT NULL DEFAULT ''`); err != nil {
+			return fmt.Errorf("add %s.country: %w", table, err)
 		}
 	}
 	// Backfill rows still at the default from devices.first_day. Cheap
@@ -168,18 +183,19 @@ func (s *Store) RecordHeartbeat(ctx context.Context, hb store.Heartbeat) error {
 	}
 	defer tx.Rollback()
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO heartbeats (at, app_id, device_id, version, platform) VALUES (?, ?, ?, ?, ?)`,
-		ts, hb.AppID, hb.DeviceID, hb.Version, hb.Platform); err != nil {
+		`INSERT INTO heartbeats (at, app_id, device_id, version, platform, country) VALUES (?, ?, ?, ?, ?, ?)`,
+		ts, hb.AppID, hb.DeviceID, hb.Version, hb.Platform, hb.Country); err != nil {
 		return fmt.Errorf("insert heartbeat: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO devices (app_id, device_id, first_seen, last_seen, first_day, version, platform)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO devices (app_id, device_id, first_seen, last_seen, first_day, version, platform, country)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (app_id, device_id) DO UPDATE SET
 			last_seen = MAX(last_seen, excluded.last_seen),
 			version   = CASE WHEN excluded.version  <> '' THEN excluded.version  ELSE version  END,
-			platform  = CASE WHEN excluded.platform <> '' THEN excluded.platform ELSE platform END`,
-		hb.AppID, hb.DeviceID, ts, ts, day, hb.Version, hb.Platform); err != nil {
+			platform  = CASE WHEN excluded.platform <> '' THEN excluded.platform ELSE platform END,
+			country   = CASE WHEN excluded.country  <> '' THEN excluded.country  ELSE country  END`,
+		hb.AppID, hb.DeviceID, ts, ts, day, hb.Version, hb.Platform, hb.Country); err != nil {
 		return fmt.Errorf("upsert device: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
@@ -198,13 +214,14 @@ type RawHeartbeat struct {
 	DeviceID string
 	Version  string
 	Platform string
+	Country  string
 }
 
 // RawHeartbeats returns the raw log rows for appID ("" = all apps) in insert
 // order. Intended for tests and offline analysis; not used by the HTTP API.
 func (s *Store) RawHeartbeats(ctx context.Context, appID string) ([]RawHeartbeat, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, at, app_id, device_id, version, platform FROM heartbeats
+		SELECT id, at, app_id, device_id, version, platform, country FROM heartbeats
 		WHERE ?1 = '' OR app_id = ?1 ORDER BY id`, appID)
 	if err != nil {
 		return nil, err
@@ -213,7 +230,7 @@ func (s *Store) RawHeartbeats(ctx context.Context, appID string) ([]RawHeartbeat
 	var out []RawHeartbeat
 	for rows.Next() {
 		var r RawHeartbeat
-		if err := rows.Scan(&r.ID, &r.At, &r.AppID, &r.DeviceID, &r.Version, &r.Platform); err != nil {
+		if err := rows.Scan(&r.ID, &r.At, &r.AppID, &r.DeviceID, &r.Version, &r.Platform, &r.Country); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -393,6 +410,72 @@ func (s *Store) VersionBreakdown(ctx context.Context, appID, day, platform strin
 	for rows.Next() {
 		var v store.VersionStat
 		if err := rows.Scan(&v.Version, &v.DAU, &v.WAU, &v.MAU, &v.Total, &v.NewDevices); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) CountryBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]store.CountryStat, error) {
+	d, err := time.Parse(store.DayLayout, day)
+	if err != nil {
+		return nil, fmt.Errorf("bad day %q: %w", day, err)
+	}
+	from7 := d.AddDate(0, 0, -6).Format(store.DayLayout)
+	from30 := d.AddDate(0, 0, -29).Format(store.DayLayout)
+	f := 0
+	if filtered {
+		f = 1
+	}
+	// ?5 = filter on/off, ?6 = platform. Every metric's device set is a subset
+	// of "devices with first_day <= day", so grouping that set by country
+	// covers every country that can appear in any metric.
+	rows, err := s.db.QueryContext(ctx, `
+		WITH dev AS (
+			SELECT device_id, country, first_day FROM devices
+			WHERE app_id = ?1 AND first_day <= ?2 AND (?5 = 0 OR platform = ?6)
+		),
+		ver AS (
+			SELECT country, COUNT(*) AS total,
+				SUM(CASE WHEN first_day = ?2 THEN 1 ELSE 0 END) AS new_devices
+			FROM dev GROUP BY country
+		),
+		dau AS (
+			SELECT dev.country, COUNT(*) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day = ?2
+			GROUP BY dev.country
+		),
+		wau AS (
+			SELECT dev.country, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?3 AND ?2
+			GROUP BY dev.country
+		),
+		mau AS (
+			SELECT dev.country, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?4 AND ?2
+			GROUP BY dev.country
+		)
+		SELECT ver.country,
+			COALESCE(dau.n, 0), COALESCE(wau.n, 0), COALESCE(mau.n, 0),
+			ver.total, ver.new_devices
+		FROM ver
+		LEFT JOIN dau ON dau.country = ver.country
+		LEFT JOIN wau ON wau.country = ver.country
+		LEFT JOIN mau ON mau.country = ver.country
+		ORDER BY ver.total DESC, ver.country ASC`,
+		appID, day, from7, from30, f, platform)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.CountryStat{}
+	for rows.Next() {
+		var v store.CountryStat
+		if err := rows.Scan(&v.Country, &v.DAU, &v.WAU, &v.MAU, &v.Total, &v.NewDevices); err != nil {
 			return nil, err
 		}
 		out = append(out, v)

@@ -165,6 +165,26 @@ Authorization: Bearer <UMA_ADMIN_KEY>
 
 Optional `platform` query parameter (trimmed, lowercased, ≤64 characters). If omitted, the top-level counts are overall. If present, they are limited to that platform; `?platform=` (empty) selects devices that reported no platform. A value longer than 64 characters returns 400.
 
+### Country distribution
+
+When a heartbeat arrives, the server resolves the client IP to a 2-letter ISO 3166-1 alpha-2 country code in memory. **Only the country code is stored; the IP is never stored or logged.** Order of resolution:
+
+1. If the request reached the reverse proxy from a Cloudflare edge address, the `CF-IPCountry` header set by Cloudflare is used (`XX` and `T1` count as unknown). The header is ignored for clients that connect to the origin directly, so it cannot be spoofed.
+2. Otherwise (or if that header is unusable), a local offline country MMDB (e.g. the free DB-IP Country Lite) is looked up for the real client IP (`CF-Connecting-IP` when the request came through Cloudflare).
+
+If neither works the country is stored as `""` (unknown) and the heartbeat is still accepted. The code goes into `heartbeats.country`; `devices.country` keeps the device's latest resolved country (a failed lookup never clears a known one). Older databases get both columns automatically on startup.
+
+`/v1/stats` gains a `countries` array shaped like `versions` (`country`, `dau`, `wau`, `mau`, `total`, `new_devices`), following the platform filter; `""` means unknown.
+
+```sh
+# DB-IP Country Lite (CC BY 4.0, attribution: IP Geolocation by DB-IP)
+curl -sSfL -o dbip-country-lite.mmdb.gz https://download.db-ip.com/free/dbip-country-lite-$(date -u +%Y-%m).mmdb.gz
+gunzip dbip-country-lite.mmdb.gz
+sudo install -m 0644 -o root -g root dbip-country-lite.mmdb /var/lib/superlight-uma/country.mmdb
+```
+
+The default path `/var/lib/superlight-uma/country.mmdb` is loaded when present; `GEOIP_DB_PATH` (or `-geoip-db`) sets another path, and `off` disables it. DB-IP updates monthly; replace the file and restart the service to refresh.
+
 ### History (key required only if an admin key is set)
 
 ```

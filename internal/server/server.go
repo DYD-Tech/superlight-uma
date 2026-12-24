@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DYD-Tech/superlight-uma/internal/config"
+	"github.com/DYD-Tech/superlight-uma/internal/geoip"
 	"github.com/DYD-Tech/superlight-uma/internal/store"
 )
 
@@ -32,7 +33,12 @@ type Server struct {
 	apps    map[string]bool
 	// Now returns the current time; overridable in tests.
 	Now func() time.Time
+	geo *geoip.Resolver
 }
+
+// SetGeoIP sets the country resolver used for heartbeats (nil = no MMDB;
+// CF-IPCountry from Cloudflare edges is still honoured).
+func (s *Server) SetGeoIP(g *geoip.Resolver) { s.geo = g }
 
 // New creates a Server.
 func New(cfg config.Config, st store.Store, log *slog.Logger) *Server {
@@ -109,6 +115,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 		Platform: strings.ToLower(strings.TrimSpace(req.Platform)),
 		At:       s.Now().UTC(),
 	}
+	// Resolve the country in memory; the client IP is not stored or logged.
+	hb.Country = s.geo.Country(r, s.clientIP(r))
 	if err := s.store.RecordHeartbeat(r.Context(), hb); err != nil {
 		s.log.Error("record heartbeat", "err", err)
 		writeErr(w, http.StatusInternalServerError, "internal error")
@@ -124,6 +132,8 @@ type statsResponse struct {
 	// Versions follows the platform filter, so each column sums to the
 	// matching top-level metric.
 	Versions []store.VersionStat `json:"versions"`
+	// Countries follows the platform filter like Versions; "" is unknown.
+	Countries []store.CountryStat `json:"countries"`
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -168,7 +178,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if vers == nil {
 		vers = []store.VersionStat{}
 	}
-	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers})
+	countries, err := s.store.CountryBreakdown(r.Context(), app, day, platform, filtered)
+	if err != nil {
+		s.log.Error("country breakdown", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if countries == nil {
+		countries = []store.CountryStat{}
+	}
+	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers, Countries: countries})
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {

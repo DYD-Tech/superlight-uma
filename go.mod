@@ -3,6 +3,7 @@ module github.com/DYD-Tech/superlight-uma
 go 1.26.0
 
 require (
+	github.com/oschwald/maxminddb-golang v1.13.1
 	golang.org/x/time v0.16.0
 	modernc.org/sqlite v1.63.0
 )
