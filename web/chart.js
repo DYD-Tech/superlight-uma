@@ -67,13 +67,23 @@ export function renderChart(container, rows, series, breakdown = null) {
   });
 
   const g = el("g", { class: "series" }, svg);
-  for (const s of series) {
-    const d = rows.map((r, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(r[s.key] ?? 0).toFixed(1)}`).join("");
-    el("path", { d }, g).style.stroke = s.color; // CSSOM, allowed by CSP (no inline style attrs)
-    if (rows.length <= 45) {
-      rows.forEach((r, i) => (el("circle", { cx: x(i), cy: y(r[s.key] ?? 0), r: 2.5 }, g).style.fill = s.color));
+  const defs = el("defs", {}, svg);
+  series.forEach((s, si) => {
+    const grad = el("linearGradient", { id: `area-${si}`, x1: 0, y1: 0, x2: 0, y2: 1 }, defs);
+    const top = el("stop", { offset: "0%", "stop-opacity": "0.22" }, grad);
+    top.style.stopColor = s.color;
+    const bot = el("stop", { offset: "100%", "stop-opacity": "0.02" }, grad);
+    bot.style.stopColor = s.color;
+    const pts = rows.map((r, i) => [x(i), y(r[s.key] ?? 0)]);
+    const line = pts.map(([px, py], i) => `${i ? "L" : "M"}${px.toFixed(1)},${py.toFixed(1)}`).join("");
+    if (pts.length) {
+      const base = (pad.top + ih).toFixed(1);
+      const area = `${line}L${pts[pts.length - 1][0].toFixed(1)},${base}L${pts[0][0].toFixed(1)},${base}Z`;
+      el("path", { d: area, class: "area" }, g).style.fill = `url(#area-${si})`;
     }
-  }
+    el("path", { d: line }, g).style.stroke = s.color;
+  });
+  const hoverDots = el("g", { class: "hover-dots", visibility: "hidden" }, svg);
 
   // Hover / touch tooltip.
   const hoverLine = el("line", { class: "hover-line", y1: pad.top, y2: pad.top + ih, visibility: "hidden" }, svg);
@@ -91,6 +101,12 @@ export function renderChart(container, rows, series, breakdown = null) {
     hoverLine.setAttribute("x1", x(i));
     hoverLine.setAttribute("x2", x(i));
     hoverLine.setAttribute("visibility", "visible");
+    hoverDots.replaceChildren();
+    hoverDots.setAttribute("visibility", "visible");
+    for (const s of series) {
+      const dot = el("circle", { cx: x(i), cy: y(r[s.key] ?? 0), r: 4.5, class: "hover-dot" }, hoverDots);
+      dot.style.fill = s.color;
+    }
     tip.replaceChildren();
     const b = document.createElement("b");
     b.textContent = r.label || r.day;
@@ -142,6 +158,7 @@ export function renderChart(container, rows, series, breakdown = null) {
   const hide = () => {
     tip.hidden = true;
     hoverLine.setAttribute("visibility", "hidden");
+    hoverDots.setAttribute("visibility", "hidden");
   };
   svg.addEventListener("pointermove", (e) => show(e.clientX, e.pointerType !== "mouse"));
   svg.addEventListener("pointerdown", (e) => show(e.clientX, true));

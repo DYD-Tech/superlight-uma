@@ -46,42 +46,9 @@ export function shortDay(day) {
   return `${Number(m)}/${Number(d)}`;
 }
 
-// ISO week: Monday = start, Sunday = end (UTC).
-export function weekStartMonday(day) {
-  const dow = new Date(parseDay(day)).getUTCDay(); // 0 Sun .. 6 Sat
-  return addDays(day, dow === 0 ? -6 : 1 - dow);
-}
-
-export function weekEndSunday(day) {
-  return addDays(weekStartMonday(day), 6);
-}
-
-export function monthStart(day) {
-  return `${day.slice(0, 7)}-01`;
-}
-
-export function monthEnd(day) {
-  const [y, m] = day.split("-").map(Number);
-  return formatDay(Date.UTC(y, m, 0));
-}
-
-export function addMonths(day, n) {
-  const [y, m, d] = day.split("-").map(Number);
-  return formatDay(Date.UTC(y, m - 1 + n, d));
-}
-
-export function yearMonth(day) {
-  return day.slice(0, 7);
-}
-
-// How many daily history rows we need to fill the last 12 calendar months.
-export function historyDaysNeeded(today) {
-  const start = monthStart(addMonths(monthStart(today), -11));
-  return daysBetween(start, today) + 1;
-}
-
-export function historyRangeDays(today) {
-  return Math.min(3650, historyDaysNeeded(today) + 2);
+// The chart and the daily table both show the last 30 days.
+export function historyRangeDays() {
+  return 30;
 }
 
 export function indexByDay(rows) {
@@ -123,27 +90,6 @@ export function mergeLive(byDay, live) {
   return byDay;
 }
 
-// Prefer the snapshot on preferDay (bucket end). If that day was never
-// rolled up, use the latest available day in [start, end]. If none, 0.
-// Rows that only carry new_devices (snapshot === false) are not snapshots.
-export function bucketValue(byDay, start, end, key, preferDay) {
-  const isSnap = (row) => row && row.snapshot !== false;
-  const preferred = preferDay && byDay.get(preferDay);
-  if (isSnap(preferred)) return { value: preferred[key] ?? 0, source: preferDay };
-  for (let d = end; d >= start; d = addDays(d, -1)) {
-    const row = byDay.get(d);
-    if (isSnap(row)) return { value: row[key] ?? 0, source: d };
-  }
-  return { value: 0, source: null };
-}
-
-// Platform values from the very same day as the chart point. A missing day or
-// bucket is 0; null means the server did not provide a breakdown.
-function platformsFor(byDay, day) {
-  const row = day ? byDay.get(day) : null;
-  return row ? (row.platforms ?? null) : [];
-}
-
 export function dailyTable(byDay, today, count = 30) {
   const rows = [];
   const start = addDays(today, -(count - 1));
@@ -164,58 +110,9 @@ export function dailyTable(byDay, today, count = 30) {
   return rows;
 }
 
-export function weeklySeries(byDay, today, key = "wau", count = 12) {
-  const thisMonday = weekStartMonday(today);
-  const firstMonday = addDays(thisMonday, -7 * (count - 1));
-  const rows = [];
-  for (let i = 0; i < count; i++) {
-    const start = addDays(firstMonday, 7 * i);
-    const end = addDays(start, 6);
-    const current = start <= today && today <= end;
-    const picked = current
-      ? { value: byDay.get(today)?.[key] ?? 0, source: today }
-      : bucketValue(byDay, start, end, key, end);
-    rows.push({
-      day: start,
-      tick: shortDay(start),
-      label: current ? `${start} – ${end}（本周实时）` : `${start} – ${end}`,
-      [key]: picked.value,
-      platforms: platformsFor(byDay, picked.source),
-    });
-  }
-  return rows;
-}
-
-export function monthlySeries(byDay, today, key = "mau", count = 12) {
-  const first = monthStart(addMonths(monthStart(today), -(count - 1)));
-  const rows = [];
-  for (let i = 0; i < count; i++) {
-    const start = addMonths(first, i);
-    const end = monthEnd(start);
-    const current = yearMonth(start) === yearMonth(today);
-    const picked = current
-      ? { value: byDay.get(today)?.[key] ?? 0, source: today }
-      : bucketValue(byDay, start, end, key, end);
-    const ym = yearMonth(start);
-    rows.push({
-      day: start,
-      tick: ym,
-      label: current ? `${ym}（本月实时）` : ym,
-      [key]: picked.value,
-      platforms: platformsFor(byDay, picked.source),
-    });
-  }
-  return rows;
-}
-
 export function buildDashboardSeries(historyDays, live, today) {
   const day = live?.day || today;
   const byDay = mergeLive(indexByDay(historyDays), live);
   const daily = dailyTable(byDay, day, 30);
-  return {
-    today: day,
-    daily,
-    wau: weeklySeries(byDay, day, "wau", 12),
-    mau: monthlySeries(byDay, day, "mau", 12),
-  };
+  return { today: day, daily };
 }

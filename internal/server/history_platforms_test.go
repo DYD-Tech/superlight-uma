@@ -96,3 +96,89 @@ func TestHistoryPlatformsSumToDayTotals(t *testing.T) {
 		}
 	}
 }
+
+func TestHistoryLastDayRollingEqualsStats(t *testing.T) {
+	f := newFixture(t, nil)
+	ctx := context.Background()
+	n := 0
+	beat := func(dayOffset int, platform string) {
+		t.Helper()
+		n++
+		if err := f.st.RecordHeartbeat(ctx, store.Heartbeat{
+			AppID: "dyd-browser", DeviceID: fmt.Sprintf("00000000-0000-4000-8000-%012d", n),
+			Platform: platform, At: f.now.AddDate(0, 0, dayOffset),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beat(-20, "android")
+	beat(-10, "windows")
+	beat(-6, "android")
+	beat(-3, "windows")
+	beat(0, "android")
+	beat(0, "windows")
+	for off := -20; off <= 0; off++ {
+		if _, err := f.st.Rollup(ctx, "dyd-browser", store.Day(f.now.AddDate(0, 0, off))); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rec := f.do("GET", "/v1/stats?app_id=dyd-browser", "", auth)
+	if rec.Code != 200 {
+		t.Fatalf("stats: %d %s", rec.Code, rec.Body)
+	}
+	var st statsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, q := range []string{"", "&platform=android", "&platform=windows"} {
+		rec = f.do("GET", "/v1/stats/history?app_id=dyd-browser&days=30"+q, "", auth)
+		if rec.Code != 200 {
+			t.Fatalf("history %q: %d %s", q, rec.Code, rec.Body)
+		}
+		var body struct {
+			Days []historyDay `json:"days"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if len(body.Days) == 0 {
+			t.Fatalf("history %q empty", q)
+		}
+		last := body.Days[len(body.Days)-1]
+		if last.Day != st.Day {
+			t.Fatalf("history %q last day %s != stats day %s", q, last.Day, st.Day)
+		}
+		want := [5]int64{st.DAU, st.WAU, st.MAU, st.Total, st.NewDevices}
+		if q != "" {
+			plat := q[len("&platform="):]
+			found := false
+			for _, p := range st.Platforms {
+				if p.Platform == plat {
+					want = [5]int64{p.DAU, p.WAU, p.MAU, p.Total, p.NewDevices}
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("platform %s missing from stats", plat)
+			}
+		}
+		if got := [5]int64{last.DAU, last.WAU, last.MAU, last.Total, last.NewDevices}; got != want {
+			t.Errorf("history %q last day %v != current stats %v", q, got, want)
+		}
+		for _, d := range body.Days {
+			var sum [5]int64
+			for _, p := range d.Platforms {
+				sum[0] += p.DAU
+				sum[1] += p.WAU
+				sum[2] += p.MAU
+				sum[3] += p.Total
+				sum[4] += p.NewDevices
+			}
+			if got := [5]int64{d.DAU, d.WAU, d.MAU, d.Total, d.NewDevices}; sum != got {
+				t.Errorf("history %q %s platform sums %v != day %v", q, d.Day, sum, got)
+			}
+		}
+	}
+}
