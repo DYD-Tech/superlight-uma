@@ -749,3 +749,87 @@ func TestHeartbeatCountryAndStatsCountries(t *testing.T) {
 		t.Fatalf("filtered countries: %s", rec.Body)
 	}
 }
+
+func TestStatsPlatformCountriesMatchCards(t *testing.T) {
+	f := newFixture(t, nil)
+	f.beatWith(t, dev1, "android")
+	f.beatWith(t, dev2, "windows")
+	f.beatWith(t, dev3, "windows")
+	f.beatWith(t, dev4, "android")
+	for _, q := range []string{"", "&platform=android", "&platform=windows"} {
+		rec := f.do("GET", "/v1/stats?app_id=dyd-browser"+q, "", auth)
+		if rec.Code != 200 {
+			t.Fatalf("%s: %d", q, rec.Code)
+		}
+		var st statsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
+			t.Fatal(err)
+		}
+		if len(st.PlatformCountries) == 0 || !strings.Contains(rec.Body.String(), `"platform_countries":[`) {
+			t.Fatalf("no platform_countries: %s", rec.Body)
+		}
+		col := map[string][5]int64{}
+		var sum [5]int64
+		for _, p := range st.PlatformCountries {
+			v := col[p.Platform]
+			for i, n := range [5]int64{p.DAU, p.WAU, p.MAU, p.Total, p.NewDevices} {
+				v[i] += n
+				sum[i] += n
+			}
+			col[p.Platform] = v
+		}
+		if q == "" {
+			for _, p := range st.Platforms {
+				if col[p.Platform] != [5]int64{p.DAU, p.WAU, p.MAU, p.Total, p.NewDevices} {
+					t.Errorf("column %s %v != platform %+v", p.Platform, col[p.Platform], p)
+				}
+			}
+		}
+		if sum != [5]int64{st.DAU, st.WAU, st.MAU, st.Total, st.NewDevices} {
+			t.Errorf("%s: grand total %v != stats %d %d %d %d %d", q, sum, st.DAU, st.WAU, st.MAU, st.Total, st.NewDevices)
+		}
+	}
+}
+
+func TestDevicesRequiresAdminKey(t *testing.T) {
+	f := newFixture(t, nil)
+	f.beatWith(t, dev1, "android")
+	for _, hdr := range []map[string]string{nil, {"Authorization": "Bearer wrong"}, {"Authorization": adminKey}} {
+		if rec := f.do("GET", "/v1/devices?app_id=dyd-browser", "", hdr); rec.Code != 401 {
+			t.Errorf("hdr %v: got %d", hdr, rec.Code)
+		}
+	}
+	rec := f.do("GET", "/v1/devices?app_id=dyd-browser", "", auth)
+	if rec.Code != 200 {
+		t.Fatalf("with key: %d %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Day     string            `json:"day"`
+		Devices []store.DeviceRow `json:"devices"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Devices) != 1 || body.Devices[0].DeviceID != dev1 || body.Devices[0].Platform != "android" ||
+		!body.Devices[0].ActiveToday || !body.Devices[0].NewToday || body.Devices[0].Activity != "today" {
+		t.Fatalf("devices: %s", rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "\"ip") {
+		t.Fatalf("unexpected ip field: %s", rec.Body)
+	}
+	if rec := f.do("GET", "/v1/devices?app_id=nope", "", auth); rec.Code != 404 {
+		t.Errorf("unknown app: %d", rec.Code)
+	}
+
+	// No admin key configured: stats stay open, the device list stays closed.
+	open := newFixture(t, func(c *config.Config) { c.AdminKey = "" })
+	open.beat(t, dev1)
+	if rec := open.do("GET", "/v1/stats?app_id=dyd-browser", "", nil); rec.Code != 200 {
+		t.Errorf("stats without key configured: %d", rec.Code)
+	}
+	for _, hdr := range []map[string]string{nil, {"Authorization": "Bearer anything"}} {
+		if rec := open.do("GET", "/v1/devices?app_id=dyd-browser", "", hdr); rec.Code != 401 {
+			t.Errorf("devices without key configured: %d", rec.Code)
+		}
+	}
+}

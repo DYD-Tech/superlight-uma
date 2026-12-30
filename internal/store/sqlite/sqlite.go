@@ -597,3 +597,111 @@ func (s *Store) PruneActivity(ctx context.Context, before string) (int64, error)
 	}
 	return res.RowsAffected()
 }
+
+func (s *Store) PlatformCountryBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]store.PlatformCountryStat, error) {
+	d, err := time.Parse(store.DayLayout, day)
+	if err != nil {
+		return nil, fmt.Errorf("bad day %q: %w", day, err)
+	}
+	from7 := d.AddDate(0, 0, -6).Format(store.DayLayout)
+	from30 := d.AddDate(0, 0, -29).Format(store.DayLayout)
+	f := 0
+	if filtered {
+		f = 1
+	}
+	// Same device set as CountryBreakdown / VersionBreakdown, grouped by the
+	// (platform, country) pair.
+	rows, err := s.db.QueryContext(ctx, `
+		WITH dev AS (
+			SELECT device_id, platform, country, first_day FROM devices
+			WHERE app_id = ?1 AND first_day <= ?2 AND (?5 = 0 OR platform = ?6)
+		),
+		grp AS (
+			SELECT platform, country, COUNT(*) AS total,
+				SUM(CASE WHEN first_day = ?2 THEN 1 ELSE 0 END) AS new_devices
+			FROM dev GROUP BY platform, country
+		),
+		dau AS (
+			SELECT dev.platform, dev.country, COUNT(*) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day = ?2
+			GROUP BY dev.platform, dev.country
+		),
+		wau AS (
+			SELECT dev.platform, dev.country, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?3 AND ?2
+			GROUP BY dev.platform, dev.country
+		),
+		mau AS (
+			SELECT dev.platform, dev.country, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?4 AND ?2
+			GROUP BY dev.platform, dev.country
+		)
+		SELECT grp.platform, grp.country,
+			COALESCE(dau.n, 0), COALESCE(wau.n, 0), COALESCE(mau.n, 0),
+			grp.total, grp.new_devices
+		FROM grp
+		LEFT JOIN dau ON dau.platform = grp.platform AND dau.country = grp.country
+		LEFT JOIN wau ON wau.platform = grp.platform AND wau.country = grp.country
+		LEFT JOIN mau ON mau.platform = grp.platform AND mau.country = grp.country
+		ORDER BY grp.platform ASC, grp.total DESC, grp.country ASC`,
+		appID, day, from7, from30, f, platform)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.PlatformCountryStat{}
+	for rows.Next() {
+		var p store.PlatformCountryStat
+		if err := rows.Scan(&p.Platform, &p.Country, &p.DAU, &p.WAU, &p.MAU, &p.Total, &p.NewDevices); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListDevices(ctx context.Context, appID, day string) ([]store.DeviceRow, error) {
+	d, err := time.Parse(store.DayLayout, day)
+	if err != nil {
+		return nil, fmt.Errorf("bad day %q: %w", day, err)
+	}
+	from7 := d.AddDate(0, 0, -6).Format(store.DayLayout)
+	from30 := d.AddDate(0, 0, -29).Format(store.DayLayout)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT d.device_id, d.platform, d.country, d.version, d.first_seen, d.last_seen, d.first_day,
+			EXISTS (SELECT 1 FROM daily_activity a WHERE a.app_id = d.app_id AND a.device_id = d.device_id AND a.day = ?2),
+			EXISTS (SELECT 1 FROM daily_activity a WHERE a.app_id = d.app_id AND a.device_id = d.device_id AND a.day BETWEEN ?3 AND ?2),
+			EXISTS (SELECT 1 FROM daily_activity a WHERE a.app_id = d.app_id AND a.device_id = d.device_id AND a.day BETWEEN ?4 AND ?2)
+		FROM devices d
+		WHERE d.app_id = ?1 AND d.first_day <= ?2
+		ORDER BY d.last_seen DESC, d.device_id ASC`,
+		appID, day, from7, from30)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.DeviceRow{}
+	for rows.Next() {
+		var r store.DeviceRow
+		if err := rows.Scan(&r.DeviceID, &r.Platform, &r.Country, &r.Version, &r.FirstSeen, &r.LastSeen, &r.FirstDay,
+			&r.ActiveToday, &r.Active7d, &r.Active30d); err != nil {
+			return nil, err
+		}
+		r.NewToday = r.FirstDay == day
+		switch {
+		case r.ActiveToday:
+			r.Activity = "today"
+		case r.Active7d:
+			r.Activity = "7d"
+		case r.Active30d:
+			r.Activity = "30d"
+		default:
+			r.Activity = "older"
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

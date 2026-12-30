@@ -783,3 +783,123 @@ func TestMigrateAddsCountry(t *testing.T) {
 		s.Close()
 	}
 }
+
+func TestPlatformCountryBreakdownAndDeviceList(t *testing.T) {
+	s := openTest(t)
+	ctx := context.Background()
+	rec := func(dev, d, platform, country string) {
+		t.Helper()
+		if err := s.RecordHeartbeat(ctx, store.Heartbeat{AppID: "a", DeviceID: dev, Platform: platform, Country: country, Version: "1", At: day(t, d)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const today = "2026-05-20"
+	rec("d1", "2026-05-20", "android", "GB") // today, new
+	rec("d2", "2026-05-18", "android", "GB") // within 7d
+	rec("d3", "2026-05-01", "android", "")   // within 30d
+	rec("d4", "2026-03-01", "android", "US") // older
+	rec("d5", "2026-05-20", "windows", "GB") // today, new
+	rec("d6", "2026-05-15", "windows", "CN")
+	rec("d7", "2026-04-25", "windows", "")
+	rec("d8", "2026-05-19", "", "FR")
+
+	pcs, err := s.PlatformCountryBreakdown(ctx, "a", today, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plats, err := s.PlatformBreakdown(ctx, "a", today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	countries, err := s.CountryBreakdown(ctx, "a", today, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Stats(ctx, "a", today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type m struct{ dau, wau, mau, total, nd int64 }
+	add := func(a m, p store.PlatformCountryStat) m {
+		return m{a.dau + p.DAU, a.wau + p.WAU, a.mau + p.MAU, a.total + p.Total, a.nd + p.NewDevices}
+	}
+	byPlat := map[string]m{}
+	byCountry := map[string]m{}
+	var all m
+	for _, p := range pcs {
+		byPlat[p.Platform] = add(byPlat[p.Platform], p)
+		byCountry[p.Country] = add(byCountry[p.Country], p)
+		all = add(all, p)
+	}
+	// Cross-table 合计 row per platform column == platform breakdown (KPI cards).
+	for _, p := range plats {
+		if got, want := byPlat[p.Platform], (m{p.DAU, p.WAU, p.MAU, p.Total, p.NewDevices}); got != want {
+			t.Errorf("platform %q: cross-table column %+v != platform %+v", p.Platform, got, want)
+		}
+	}
+	if len(byPlat) != len(plats) {
+		t.Errorf("platforms: %d in cross table, %d in breakdown", len(byPlat), len(plats))
+	}
+	// 合计 column per country == countries array.
+	for _, c := range countries {
+		if got, want := byCountry[c.Country], (m{c.DAU, c.WAU, c.MAU, c.Total, c.NewDevices}); got != want {
+			t.Errorf("country %q: cross-table row %+v != countries %+v", c.Country, got, want)
+		}
+	}
+	// Grand total == overall metrics.
+	if want := (m{st.DAU, st.WAU, st.MAU, st.Total, st.NewDevices}); all != want {
+		t.Errorf("grand total %+v != stats %+v", all, want)
+	}
+
+	// Platform filter: only that platform, and column sums == StatsByPlatform.
+	win, err := s.PlatformCountryBreakdown(ctx, "a", today, "windows", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wst, _ := s.StatsByPlatform(ctx, "a", today, "windows")
+	var wm m
+	for _, p := range win {
+		if p.Platform != "windows" {
+			t.Errorf("filtered row platform %q", p.Platform)
+		}
+		wm = add(wm, p)
+	}
+	if want := (m{wst.DAU, wst.WAU, wst.MAU, wst.Total, wst.NewDevices}); wm != want {
+		t.Errorf("filtered %+v != StatsByPlatform %+v", wm, want)
+	}
+
+	// Device list flags agree with the aggregate sets.
+	devs, err := s.ListDevices(ctx, "a", today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dau, wau, mau, nd int64
+	bucket := map[string]string{}
+	for i, d := range devs {
+		if i > 0 && devs[i-1].LastSeen < d.LastSeen {
+			t.Errorf("devices not ordered by last_seen desc")
+		}
+		if d.ActiveToday {
+			dau++
+		}
+		if d.Active7d {
+			wau++
+		}
+		if d.Active30d {
+			mau++
+		}
+		if d.NewToday {
+			nd++
+		}
+		bucket[d.DeviceID] = d.Activity
+	}
+	if int64(len(devs)) != st.Total || dau != st.DAU || wau != st.WAU || mau != st.MAU || nd != st.NewDevices {
+		t.Errorf("device flags n=%d dau=%d wau=%d mau=%d new=%d vs stats %+v", len(devs), dau, wau, mau, nd, st)
+	}
+	want := map[string]string{"d1": "today", "d2": "7d", "d3": "30d", "d4": "older", "d5": "today", "d6": "7d", "d7": "30d", "d8": "7d"}
+	for k, v := range want {
+		if bucket[k] != v {
+			t.Errorf("device %s bucket %q want %q", k, bucket[k], v)
+		}
+	}
+}

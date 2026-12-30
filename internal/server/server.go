@@ -62,6 +62,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/apps", s.admin(s.handleApps))
 	mux.HandleFunc("GET /v1/stats", s.admin(s.handleStats))
 	mux.HandleFunc("GET /v1/stats/history", s.admin(s.handleHistory))
+	// The device list exposes per-device rows, so unlike the aggregates it is
+	// never open: with no admin key configured it always answers 401.
+	mux.HandleFunc("GET /v1/devices", s.requireAdmin(s.handleDevices))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	return s.cors(mux)
 }
@@ -134,6 +137,9 @@ type statsResponse struct {
 	Versions []store.VersionStat `json:"versions"`
 	// Countries follows the platform filter like Versions; "" is unknown.
 	Countries []store.CountryStat `json:"countries"`
+	// PlatformCountries is the platform × country cross table; follows the
+	// platform filter like Countries.
+	PlatformCountries []store.PlatformCountryStat `json:"platform_countries"`
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -187,7 +193,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if countries == nil {
 		countries = []store.CountryStat{}
 	}
-	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers, Countries: countries})
+	pcs, err := s.store.PlatformCountryBreakdown(r.Context(), app, day, platform, filtered)
+	if err != nil {
+		s.log.Error("platform country breakdown", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if pcs == nil {
+		pcs = []store.PlatformCountryStat{}
+	}
+	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers, Countries: countries, PlatformCountries: pcs})
 }
 
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
@@ -263,6 +278,34 @@ func (s *Server) platformParam(w http.ResponseWriter, r *http.Request) (string, 
 		return "", false, false
 	}
 	return p, true, true
+}
+
+func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
+	app, ok := s.appParam(w, r)
+	if !ok {
+		return
+	}
+	day := store.Day(s.Now())
+	devs, err := s.store.ListDevices(r.Context(), app, day)
+	if err != nil {
+		s.log.Error("list devices", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"app_id": app, "day": day, "devices": devs})
+}
+
+// requireAdmin is admin() except that an unconfigured admin key closes the
+// endpoint instead of opening it.
+func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
+	if s.cfg.AdminKey == "" {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="superlight-uma"`)
+			writeErr(w, http.StatusUnauthorized, "admin key not configured")
+		}
+	}
+	return s.admin(next)
 }
 
 // admin protects next with the admin bearer key. With no key configured the
