@@ -31,7 +31,8 @@ function shortDay(day) {
  * renderChart draws rows ([{day, dau, wau, mau, ...}], oldest first).
  * series: [{key, label, color}] (only visible ones).
  */
-export function renderChart(container, rows, series) {
+export function renderChart(container, rows, series, breakdown = null) {
+  container.dismissTooltip = null;
   container.replaceChildren();
   const width = Math.max(container.clientWidth, 280);
   const height = Math.max(container.clientHeight, 200);
@@ -80,10 +81,11 @@ export function renderChart(container, rows, series) {
   tip.className = "tooltip";
   tip.hidden = true;
   container.appendChild(tip);
-  const show = (clientX) => {
+  const show = (clientX, clamp = false) => {
     const rect = svg.getBoundingClientRect();
     const px = ((clientX - rect.left) / rect.width) * width;
-    const i = rows.length === 1 ? 0 : Math.round(((px - pad.left) / iw) * (rows.length - 1));
+    let i = rows.length === 1 ? 0 : Math.round(((px - pad.left) / iw) * (rows.length - 1));
+    if (clamp) i = Math.min(Math.max(i, 0), rows.length - 1);
     if (i < 0 || i >= rows.length) return hide();
     const r = rows[i];
     hoverLine.setAttribute("x1", x(i));
@@ -95,6 +97,7 @@ export function renderChart(container, rows, series) {
     tip.appendChild(b);
     for (const s of series) {
       const row = document.createElement("div");
+      row.className = "tooltip-series";
       const name = document.createElement("span");
       const dot = document.createElement("i");
       dot.style.background = s.color;
@@ -103,18 +106,63 @@ export function renderChart(container, rows, series) {
       val.textContent = fmt.format(r[s.key] ?? 0);
       row.append(name, val);
       tip.appendChild(row);
+      const platforms = breakdown ? breakdown(r, s.key) : null;
+      if (platforms && platforms.length) {
+        const line = document.createElement("div");
+        line.className = "tooltip-platforms";
+        platforms.forEach((p, idx) => {
+          if (idx > 0) {
+            const sep = document.createElement("span");
+            sep.textContent = "·";
+            sep.setAttribute("aria-hidden", "true");
+            line.appendChild(sep);
+          }
+          const item = document.createElement("span");
+          item.textContent = p.name + " " + fmt.format(p.value);
+          line.appendChild(item);
+        });
+        tip.appendChild(line);
+      }
+    }
+    for (const c of document.querySelectorAll(".chart")) {
+      if (c !== container) c.dismissTooltip?.();
     }
     tip.hidden = false;
-    const left = (x(i) / width) * rect.width;
+    const box = container.getBoundingClientRect();
+    const available = container.clientWidth;
+    tip.style.left = "0px";
+    tip.style.top = "0px";
     const tw = tip.offsetWidth;
-    tip.style.left = `${Math.min(Math.max(left - tw / 2, 0), rect.width - tw)}px`;
-    tip.style.top = `0px`;
+    const left = rect.left - box.left + (x(i) / width) * rect.width;
+    // Prefer the side that leaves the point visible.
+    let pos = left + 12;
+    if (pos + tw > available) pos = left - tw - 12;
+    tip.style.left = Math.max(0, Math.min(pos, available - tw)) + "px";
   };
   const hide = () => {
     tip.hidden = true;
     hoverLine.setAttribute("visibility", "hidden");
   };
-  svg.addEventListener("pointermove", (e) => show(e.clientX));
-  svg.addEventListener("pointerdown", (e) => show(e.clientX));
-  svg.addEventListener("pointerleave", hide);
+  svg.addEventListener("pointermove", (e) => show(e.clientX, e.pointerType !== "mouse"));
+  svg.addEventListener("pointerdown", (e) => show(e.clientX, true));
+  svg.addEventListener("click", (e) => show(e.clientX, true));
+  svg.addEventListener("pointerleave", (e) => {
+    // A touch ends with pointerleave; keep the tooltip until the next tap elsewhere.
+    if (e.pointerType !== "touch" && e.pointerType !== "pen") hide();
+  });
+  container.dismissTooltip = hide;
+}
+
+// Dismiss a tooltip when tapping or clicking outside its chart.
+if (typeof document !== "undefined") {
+  document.addEventListener("pointerdown", (e) => {
+    for (const c of document.querySelectorAll(".chart")) {
+      if (!c.contains(e.target)) c.dismissTooltip?.();
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      for (const c of document.querySelectorAll(".chart")) c.dismissTooltip?.();
+    }
+  });
 }

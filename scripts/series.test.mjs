@@ -193,4 +193,35 @@ const oldMap = indexByDay([row("2026-11-27", 4, 4, 4, 4)]);
 assert.equal(oldMap.get("2026-11-27").new_devices, 0);
 assert.equal(mergeLive(new Map(), { day: "2026-11-28", dau: 1 }).get("2026-11-28").new_devices, 0);
 
+
+// --- per-platform chart points ---
+{
+  const A = (dau, wau, mau, total = mau, nd = 0) => ({ platform: "android", dau, wau, mau, total, new_devices: nd });
+  const W = (dau, wau, mau, total = mau, nd = 0) => ({ platform: "windows", dau, wau, mau, total, new_devices: nd });
+  const b = buildDashboardSeries(
+    [
+      { day: "2026-11-20", dau: 3, wau: 5, mau: 7, total: 7, new_devices: 1, platforms: [A(2, 3, 4, 4, 1), W(1, 2, 3)] },
+      { day: "2026-11-27", dau: 5, wau: 6, mau: 8, total: 8, new_devices: 0, platforms: [A(3, 4, 5), W(2, 2, 3)] },
+    ],
+    { day: "2026-12-02", dau: 4, wau: 5, mau: 9, total: 9, new_devices: 0, platforms: [A(2, 3, 5), W(2, 2, 4)] },
+    "2026-12-02",
+  );
+  const day = (d) => b.daily.find((r) => r.day === d);
+  assert.deepEqual(day("2026-11-27").platforms.map((p) => p.dau), [3, 2]);
+  assert.deepEqual(day("2026-12-02").platforms.map((p) => p.mau), [5, 4]); // live today
+  assert.deepEqual(day("2026-11-25").platforms, []); // missing day -> zero
+  const week = b.wau.find((r) => r.day === "2026-11-23");
+  assert.equal(week.wau, 6);
+  assert.deepEqual(week.platforms.map((p) => p.wau), [4, 2]);
+  const nov = b.mau.find((r) => r.day === "2026-11-01");
+  assert.equal(nov.mau, 8);
+  assert.deepEqual(nov.platforms.map((p) => p.mau), [5, 3]);
+  assert.deepEqual(b.wau.at(-1).platforms.map((p) => p.wau), [3, 2]);
+  for (const [rows, key] of [[b.daily, "dau"], [b.daily, "total"], [b.daily, "new_devices"], [b.wau, "wau"], [b.mau, "mau"]]) {
+    for (const r of rows) {
+      assert.equal(r.platforms.reduce((sum, p) => sum + p[key], 0), r[key], key + " " + r.day);
+    }
+  }
+}
+
 console.log("series tests ok");

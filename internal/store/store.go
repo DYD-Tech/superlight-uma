@@ -155,6 +155,10 @@ type Store interface {
 	// the per-platform daily summaries and NewDevices from devices whose stored
 	// platform equals platform (exact match, including "").
 	HistoryByPlatform(ctx context.Context, appID, since, platform string) ([]Stats, error)
+	// PlatformHistory returns per-day, per-platform history with the same
+	// definitions as History (filtered: only the given platform, like
+	// HistoryByPlatform). Summing a day's entries gives that day's totals.
+	PlatformHistory(ctx context.Context, appID, since, platform string, filtered bool) (map[string][]PlatformStat, error)
 	// PruneActivity deletes per-day activity rows older than before (exclusive).
 	PruneActivity(ctx context.Context, before string) (int64, error)
 	// Ping checks the store is reachable.

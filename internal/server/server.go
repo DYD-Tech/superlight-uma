@@ -204,6 +204,13 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers, Countries: countries, PlatformCountries: pcs})
 }
 
+// historyDay adds the per-platform breakdown to a history row. /v1/stats keeps
+// its own top-level platforms array.
+type historyDay struct {
+	store.Stats
+	Platforms []store.PlatformStat `json:"platforms"`
+}
+
 func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 	app, ok := s.appParam(w, r)
 	if !ok {
@@ -237,7 +244,21 @@ func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal error")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"app_id": app, "days": hist})
+	plats, err := s.store.PlatformHistory(r.Context(), app, since, platform, filtered)
+	if err != nil {
+		s.log.Error("platform history", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	out := make([]historyDay, 0, len(hist))
+	for _, h := range hist {
+		p := plats[h.Day]
+		if p == nil {
+			p = []store.PlatformStat{}
+		}
+		out = append(out, historyDay{Stats: h, Platforms: p})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"app_id": app, "days": out})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -99,6 +99,7 @@ export function indexByDay(rows) {
       mau,
       total,
       new_devices: r.new_devices ?? 0,
+      platforms: Array.isArray(r.platforms) ? r.platforms : null,
       snapshot: Boolean(dau || wau || mau || total),
     });
   }
@@ -116,6 +117,7 @@ export function mergeLive(byDay, live) {
     mau: live.mau ?? 0,
     total: live.total ?? 0,
     new_devices: live.new_devices ?? 0,
+    platforms: Array.isArray(live.platforms) ? live.platforms : null,
     snapshot: true,
   });
   return byDay;
@@ -135,6 +137,13 @@ export function bucketValue(byDay, start, end, key, preferDay) {
   return { value: 0, source: null };
 }
 
+// Platform values from the very same day as the chart point. A missing day or
+// bucket is 0; null means the server did not provide a breakdown.
+function platformsFor(byDay, day) {
+  const row = day ? byDay.get(day) : null;
+  return row ? (row.platforms ?? null) : [];
+}
+
 export function dailyTable(byDay, today, count = 30) {
   const rows = [];
   const start = addDays(today, -(count - 1));
@@ -149,6 +158,7 @@ export function dailyTable(byDay, today, count = 30) {
       mau: r?.mau ?? 0,
       total: r?.total ?? 0,
       new_devices: r?.new_devices ?? 0,
+      platforms: r ? (r.platforms ?? null) : [],
     });
   }
   return rows;
@@ -170,6 +180,7 @@ export function weeklySeries(byDay, today, key = "wau", count = 12) {
       tick: shortDay(start),
       label: current ? `${start} – ${end}（本周实时）` : `${start} – ${end}`,
       [key]: picked.value,
+      platforms: platformsFor(byDay, picked.source),
     });
   }
   return rows;
@@ -191,6 +202,7 @@ export function monthlySeries(byDay, today, key = "mau", count = 12) {
       tick: ym,
       label: current ? `${ym}（本月实时）` : ym,
       [key]: picked.value,
+      platforms: platformsFor(byDay, picked.source),
     });
   }
   return rows;
