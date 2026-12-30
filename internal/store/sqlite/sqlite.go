@@ -663,6 +663,71 @@ func (s *Store) PlatformCountryBreakdown(ctx context.Context, appID, day, platfo
 	return out, rows.Err()
 }
 
+func (s *Store) PlatformVersionBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]store.PlatformVersionStat, error) {
+	d, err := time.Parse(store.DayLayout, day)
+	if err != nil {
+		return nil, fmt.Errorf("bad day %q: %w", day, err)
+	}
+	from7 := d.AddDate(0, 0, -6).Format(store.DayLayout)
+	from30 := d.AddDate(0, 0, -29).Format(store.DayLayout)
+	f := 0
+	if filtered {
+		f = 1
+	}
+	// Same device set as PlatformCountryBreakdown, grouped by the
+	// (platform, version) pair.
+	rows, err := s.db.QueryContext(ctx, `
+		WITH dev AS (
+			SELECT device_id, platform, version, first_day FROM devices
+			WHERE app_id = ?1 AND first_day <= ?2 AND (?5 = 0 OR platform = ?6)
+		),
+		grp AS (
+			SELECT platform, version, COUNT(*) AS total,
+				SUM(CASE WHEN first_day = ?2 THEN 1 ELSE 0 END) AS new_devices
+			FROM dev GROUP BY platform, version
+		),
+		dau AS (
+			SELECT dev.platform, dev.version, COUNT(*) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day = ?2
+			GROUP BY dev.platform, dev.version
+		),
+		wau AS (
+			SELECT dev.platform, dev.version, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?3 AND ?2
+			GROUP BY dev.platform, dev.version
+		),
+		mau AS (
+			SELECT dev.platform, dev.version, COUNT(DISTINCT a.device_id) AS n
+			FROM daily_activity a JOIN dev ON dev.device_id = a.device_id
+			WHERE a.app_id = ?1 AND a.day BETWEEN ?4 AND ?2
+			GROUP BY dev.platform, dev.version
+		)
+		SELECT grp.platform, grp.version,
+			COALESCE(dau.n, 0), COALESCE(wau.n, 0), COALESCE(mau.n, 0),
+			grp.total, grp.new_devices
+		FROM grp
+		LEFT JOIN dau ON dau.platform = grp.platform AND dau.version = grp.version
+		LEFT JOIN wau ON wau.platform = grp.platform AND wau.version = grp.version
+		LEFT JOIN mau ON mau.platform = grp.platform AND mau.version = grp.version
+		ORDER BY grp.platform ASC, grp.total DESC, grp.version ASC`,
+		appID, day, from7, from30, f, platform)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []store.PlatformVersionStat{}
+	for rows.Next() {
+		var p store.PlatformVersionStat
+		if err := rows.Scan(&p.Platform, &p.Version, &p.DAU, &p.WAU, &p.MAU, &p.Total, &p.NewDevices); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListDevices(ctx context.Context, appID, day string) ([]store.DeviceRow, error) {
 	d, err := time.Parse(store.DayLayout, day)
 	if err != nil {

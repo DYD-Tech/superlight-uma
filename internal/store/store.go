@@ -91,6 +91,20 @@ type PlatformCountryStat struct {
 	NewDevices int64 `json:"new_devices"`
 }
 
+// PlatformVersionStat is the active-device snapshot for one (platform, version)
+// pair of an app on one day. Same device sets as PlatformStat / VersionStat.
+// Version is the device's stored version; "" means it never reported one.
+type PlatformVersionStat struct {
+	Platform string `json:"platform"`
+	Version  string `json:"version"`
+	DAU      int64  `json:"dau"`
+	WAU      int64  `json:"wau"`
+	MAU      int64  `json:"mau"`
+	Total    int64  `json:"total"`
+	// NewDevices is the number of devices of this pair first seen on the day.
+	NewDevices int64 `json:"new_devices"`
+}
+
 // DeviceRow is one device as shown in the admin device list. It carries no IP
 // (none is stored).
 type DeviceRow struct {
@@ -140,6 +154,9 @@ type Store interface {
 	// platform are included (exact match, including ""). Summing over countries
 	// gives the platform figures; summing over platforms gives CountryBreakdown.
 	PlatformCountryBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]PlatformCountryStat, error)
+	// PlatformVersionBreakdown groups the same device sets by (platform,
+	// version), with the same filter semantics as PlatformCountryBreakdown.
+	PlatformVersionBreakdown(ctx context.Context, appID, day, platform string, filtered bool) ([]PlatformVersionStat, error)
 	// ListDevices returns every device of appID with first_day <= day, with
 	// activity flags for day, newest last_seen first.
 	ListDevices(ctx context.Context, appID, day string) ([]DeviceRow, error)

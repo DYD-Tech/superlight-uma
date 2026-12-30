@@ -139,6 +139,9 @@ type statsResponse struct {
 	// PlatformCountries is the platform × country cross table; follows the
 	// platform filter like Countries.
 	PlatformCountries []store.PlatformCountryStat `json:"platform_countries"`
+	// PlatformVersions is the platform × version cross table; follows the
+	// platform filter like PlatformCountries.
+	PlatformVersions []store.PlatformVersionStat `json:"platform_versions"`
 }
 
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
@@ -201,7 +204,16 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	if pcs == nil {
 		pcs = []store.PlatformCountryStat{}
 	}
-	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers, Countries: countries, PlatformCountries: pcs})
+	pvs, err := s.store.PlatformVersionBreakdown(r.Context(), app, day, platform, filtered)
+	if err != nil {
+		s.log.Error("platform version breakdown", "err", err)
+		writeErr(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	if pvs == nil {
+		pvs = []store.PlatformVersionStat{}
+	}
+	writeJSON(w, http.StatusOK, statsResponse{Stats: st, Platforms: plats, Versions: vers, Countries: countries, PlatformCountries: pcs, PlatformVersions: pvs})
 }
 
 // historyDay adds the per-platform breakdown to a history row. /v1/stats keeps
