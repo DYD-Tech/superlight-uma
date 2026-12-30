@@ -50,7 +50,7 @@ func run(log *slog.Logger) error {
 	defer st.Close()
 
 	if cfg.AdminKey == "" {
-		log.Warn("UMA_ADMIN_KEY is empty: admin endpoints (/v1/stats, /v1/stats/history, /v1/apps) are open to anyone without a key")
+		log.Warn("UMA_ADMIN_KEY is empty: admin endpoints (/v1/stats, /v1/stats/history, /v1/apps, /v1/devices) are open to anyone without a key")
 	}
 	srv := server.New(cfg, st, log)
 

@@ -55,7 +55,7 @@
         ▼
  superlight-uma（Go 单二进制）── SQLite 文件（uma.db）
         ▲
-        │  GET /v1/stats · /v1/stats/history · /v1/apps   ← 管理密钥可选
+        │  GET /v1/stats · /v1/stats/history · /v1/apps · /v1/devices   ← 管理密钥可选
  静态数据面板 web/（Cloudflare Pages 或任意静态托管）
 ```
 
@@ -106,7 +106,7 @@ UMA_ADMIN_KEY=<openssl rand -hex 32 生成>
 | `UMA_ADDR` | `-addr` | `:8080` | 监听地址 |
 | `UMA_DB_PATH` | `-db` | `uma.db` | SQLite 文件路径 |
 | `UMA_ALLOWED_APPS` | `-apps` | （必填） | 允许上报的 app_id，逗号分隔，如 `my-app,other-app`（小写字母、数字、`-_.`，最长 64） |
-| `UMA_ADMIN_KEY` | `-admin-key` | （空） | 管理接口（`/v1/stats`、`/v1/stats/history`、`/v1/apps`）的密钥，设置时至少 16 位。**留空则管理接口无需密钥、任何人都能查看统计**（启动日志会给出警告），只建议在内网、测试或确实想公开数据时使用 |
+| `UMA_ADMIN_KEY` | `-admin-key` | （空） | 管理接口（`/v1/stats`、`/v1/stats/history`、`/v1/apps`、`/v1/devices`）的密钥，设置时至少 16 位。**留空则管理接口无需密钥、任何人都能查看统计和设备明细**（启动日志会给出警告），只建议在内网、测试或确实想公开数据时使用 |
 | `UMA_RATE_LIMIT` | `-rate-limit` | `1` | 每个 IP 每秒允许的心跳数，`0` 关闭限流 |
 | `UMA_RATE_BURST` | `-rate-burst` | `20` | 限流突发量 |
 | `UMA_TRUST_PROXY` | `-trust-proxy` | `false` | 在反向代理后面时设为 `true`，用 `X-Forwarded-For` 识别客户端 IP（仅用于限流，不存储） |
@@ -211,10 +211,19 @@ Authorization: Bearer <UMA_ADMIN_KEY>
 → 200 {"apps":["my-app","other-app"]}
 ```
 
+### 列出设备（设置了管理密钥时需要）
+
+```
+GET /v1/devices?app_id=my-app
+Authorization: Bearer <UMA_ADMIN_KEY>
+```
+
+返回该应用的全部设备，按最后活跃时间从新到旧排列，包含 `device_id`、`platform`、`country`、`version`、`first_seen`、`last_seen`（Unix 秒）、`first_day`，以及与日活 / 周活 / 月活使用相同日期范围的活跃标记。不保存也不返回 IP 地址。面板只显示设备 ID 的前 8 位。
+
 ### 鉴权规则
 
-- 实例设置了 `UMA_ADMIN_KEY`：上面三个查询接口必须带正确的 `Authorization: Bearer <key>`，否则返回 401
-- 实例没有设置（或为空）：三个查询接口无需密钥，任何 `Authorization` 头都会被忽略
+- 实例设置了 `UMA_ADMIN_KEY`：上面四个查询接口必须带正确的 `Authorization: Bearer <key>`，否则返回 401
+- 实例没有设置（或为空）：四个查询接口（包括 `/v1/devices`）无需密钥，任何 `Authorization` 头都会被忽略
 - 上报接口和健康检查始终无需密钥
 
 ### 健康检查

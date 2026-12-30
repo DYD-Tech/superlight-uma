@@ -821,15 +821,26 @@ func TestDevicesRequiresAdminKey(t *testing.T) {
 		t.Errorf("unknown app: %d", rec.Code)
 	}
 
-	// No admin key configured: stats stay open, the device list stays closed.
+	// No admin key configured: stats and the device list are both open.
 	open := newFixture(t, func(c *config.Config) { c.AdminKey = "" })
 	open.beat(t, dev1)
 	if rec := open.do("GET", "/v1/stats?app_id=dyd-browser", "", nil); rec.Code != 200 {
 		t.Errorf("stats without key configured: %d", rec.Code)
 	}
 	for _, hdr := range []map[string]string{nil, {"Authorization": "Bearer anything"}} {
-		if rec := open.do("GET", "/v1/devices?app_id=dyd-browser", "", hdr); rec.Code != 401 {
-			t.Errorf("devices without key configured: %d", rec.Code)
+		rec := open.do("GET", "/v1/devices?app_id=dyd-browser", "", hdr)
+		if rec.Code != 200 {
+			t.Errorf("devices without key configured: %d %s", rec.Code, rec.Body)
+			continue
+		}
+		var got struct {
+			Devices []store.DeviceRow `json:"devices"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.Devices) != 1 || got.Devices[0].DeviceID != dev1 {
+			t.Errorf("devices without key configured: unexpected body %s", rec.Body)
 		}
 	}
 }

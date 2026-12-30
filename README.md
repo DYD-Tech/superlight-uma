@@ -55,7 +55,7 @@ It fits the "I just want to know how many active devices I have" use case. For e
         ▼
  superlight-uma (single Go binary) ── SQLite file (uma.db)
         ▲
-        │  GET /v1/stats · /v1/stats/history · /v1/apps   ← admin key optional
+        │  GET /v1/stats · /v1/stats/history · /v1/apps · /v1/devices   ← admin key optional
  Static dashboard web/ (Cloudflare Pages or any static host)
 ```
 
@@ -106,7 +106,7 @@ Command-line flags take precedence over environment variables.
 | `UMA_ADDR` | `-addr` | `:8080` | Listen address |
 | `UMA_DB_PATH` | `-db` | `uma.db` | SQLite file path |
 | `UMA_ALLOWED_APPS` | `-apps` | (required) | Allowed app_ids, comma-separated, e.g. `my-app,other-app` (lowercase letters, digits, `-_.`, max 64 chars) |
-| `UMA_ADMIN_KEY` | `-admin-key` | (empty) | Key for the admin endpoints (`/v1/stats`, `/v1/stats/history`, `/v1/apps`); at least 16 characters when set. **When empty, the admin endpoints need no key and anyone can read the stats** (a warning is logged at startup); only recommended on internal networks, for testing, or when you really want public stats |
+| `UMA_ADMIN_KEY` | `-admin-key` | (empty) | Key for the admin endpoints (`/v1/stats`, `/v1/stats/history`, `/v1/apps`, `/v1/devices`); at least 16 characters when set. **When empty, the admin endpoints need no key and anyone can read the stats and the device list** (a warning is logged at startup); only recommended on internal networks, for testing, or when you really want public stats |
 | `UMA_RATE_LIMIT` | `-rate-limit` | `1` | Heartbeats allowed per IP per second; `0` disables rate limiting |
 | `UMA_RATE_BURST` | `-rate-burst` | `20` | Rate-limit burst size |
 | `UMA_TRUST_PROXY` | `-trust-proxy` | `false` | Set to `true` behind a reverse proxy to use `X-Forwarded-For` for the client IP (used only for rate limiting, never stored) |
@@ -209,10 +209,19 @@ Authorization: Bearer <UMA_ADMIN_KEY>
 → 200 {"apps":["my-app","other-app"]}
 ```
 
+### List devices (key required only if an admin key is set)
+
+```
+GET /v1/devices?app_id=my-app
+Authorization: Bearer <UMA_ADMIN_KEY>
+```
+
+Returns every device of the app, newest last_seen first, with `device_id`, `platform`, `country`, `version`, `first_seen`, `last_seen` (unix seconds), `first_day` and activity flags using the same day windows as DAU / WAU / MAU. No IP address is stored or returned. The dashboard shows only the first 8 characters of each device ID.
+
 ### Auth rules
 
-- Instance has `UMA_ADMIN_KEY` set: the three query endpoints above require a correct `Authorization: Bearer <key>`, otherwise 401
-- Instance has no key (or an empty one): the three query endpoints need no key, and any `Authorization` header is ignored
+- Instance has `UMA_ADMIN_KEY` set: the four query endpoints above require a correct `Authorization: Bearer <key>`, otherwise 401
+- Instance has no key (or an empty one): the four query endpoints (including `/v1/devices`) need no key, and any `Authorization` header is ignored
 - The heartbeat endpoint and the health check never need a key
 
 ### Health check

@@ -46,7 +46,7 @@ func Load(args []string, getenv func(string) string) (Config, error) {
 	addr := fs.String("addr", env("UMA_ADDR", ":8080"), "listen address (env UMA_ADDR)")
 	db := fs.String("db", env("UMA_DB_PATH", "uma.db"), "SQLite database path (env UMA_DB_PATH)")
 	apps := fs.String("apps", env("UMA_ALLOWED_APPS", ""), "comma-separated registered app ids (env UMA_ALLOWED_APPS)")
-	key := fs.String("admin-key", env("UMA_ADMIN_KEY", ""), "admin bearer key for /v1/stats*, /v1/apps; empty disables admin auth (env UMA_ADMIN_KEY)")
+	key := fs.String("admin-key", env("UMA_ADMIN_KEY", ""), "admin bearer key for /v1/stats*, /v1/apps, /v1/devices; empty disables admin auth (env UMA_ADMIN_KEY)")
 	rl := fs.String("rate-limit", env("UMA_RATE_LIMIT", "1"), "heartbeats/sec per client IP, 0 disables (env UMA_RATE_LIMIT)")
 	burst := fs.String("rate-burst", env("UMA_RATE_BURST", "20"), "rate limiter burst (env UMA_RATE_BURST)")
 	proxy := fs.String("trust-proxy", env("UMA_TRUST_PROXY", "false"), "trust X-Forwarded-For (env UMA_TRUST_PROXY)")

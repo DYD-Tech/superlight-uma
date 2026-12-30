@@ -62,9 +62,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/apps", s.admin(s.handleApps))
 	mux.HandleFunc("GET /v1/stats", s.admin(s.handleStats))
 	mux.HandleFunc("GET /v1/stats/history", s.admin(s.handleHistory))
-	// The device list exposes per-device rows, so unlike the aggregates it is
-	// never open: with no admin key configured it always answers 401.
-	mux.HandleFunc("GET /v1/devices", s.requireAdmin(s.handleDevices))
+	// Same auth as the other query endpoints: open when no admin key is configured.
+	mux.HandleFunc("GET /v1/devices", s.admin(s.handleDevices))
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	return s.cors(mux)
 }
@@ -294,18 +293,6 @@ func (s *Server) handleDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"app_id": app, "day": day, "devices": devs})
-}
-
-// requireAdmin is admin() except that an unconfigured admin key closes the
-// endpoint instead of opening it.
-func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
-	if s.cfg.AdminKey == "" {
-		return func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="superlight-uma"`)
-			writeErr(w, http.StatusUnauthorized, "admin key not configured")
-		}
-	}
-	return s.admin(next)
 }
 
 // admin protects next with the admin bearer key. With no key configured the
