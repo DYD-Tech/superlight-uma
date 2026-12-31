@@ -280,32 +280,41 @@ td.empty { text-align: center; color: var(--muted); padding: 24px; }
   .distribution { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
-  .metric-tiles {
-    display: flex; overflow-x: auto; scroll-snap-type: x mandatory;
-    -webkit-overflow-scrolling: touch; scrollbar-width: none;
-  }
-  .metric-tiles::-webkit-scrollbar { display: none; }
-  .metric-tile {
-    flex: 0 0 168px; min-width: 168px; scroll-snap-align: start;
-    border-right: 1px solid var(--border); border-bottom: 0;
-    grid-column: auto;
-  }
-  .metric-tile:nth-child(5) { border-right: 0; }
   .distribution { gap: 12px; }
   .raw-data > summary { padding: 12px 14px; }
 }
 
 @media (max-width: 760px) {
   .content { padding: 12px; gap: 12px; }
-  .topbar { padding: 10px 12px; }
-  .topbar { flex-wrap: wrap; gap: 8px; }
-  .toolbar { min-width: 0; flex-basis: 100%; flex-wrap: wrap; }
-  .app-picker { flex: 1 1 100%; min-width: 0; }
-  .platform-picker { flex: 1 1 120px; min-width: 0; }
-  .toolbar button { padding: 8px 10px; }
-  .metric-tile { padding: 12px 14px 13px; }
-  .tile-value { font-size: 28px; }
-  .tile-platforms { font-size: 12px; }
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 6px; padding: 8px 12px;
+  }
+  .topbar .brand { grid-column: 1; grid-row: 1; }
+  .toolbar { display: contents; }
+  .platform-picker { grid-column: 2 / 4; grid-row: 1; min-width: 0; }
+  .app-picker { grid-column: 1; grid-row: 2; min-width: 0; }
+  #refresh-btn { grid-column: 2; grid-row: 2; }
+  #logout-btn { grid-column: 3; grid-row: 2; }
+  .toolbar button, .topbar input, .topbar select {
+    height: 34px; padding-top: 4px; padding-bottom: 4px;
+    padding-left: 10px; padding-right: 10px; border-radius: 8px;
+  }
+  .toolbar button, .topbar select { font-size: 13px; }
+  .app-picker input { font-size: 13px; padding-left: 8px; padding-right: 6px; }
+
+  .metric-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .metric-tile { grid-column: span 2; gap: 3px; padding: 10px 12px 12px; border-bottom: 1px solid var(--border); }
+  .metric-tile:nth-child(3), .metric-tile:nth-child(5) { border-right: 0; }
+  .metric-tile:nth-child(n+4) { grid-column: span 3; border-bottom: 0; }
+  .tile-name { gap: 6px; font-size: 12.5px; white-space: nowrap; }
+  .tile-name i { width: 7px; height: 7px; }
+  .tile-value { font-size: 26px; line-height: 1.15; margin: 1px 0; }
+  .tile-platforms { display: flex; flex-direction: column; gap: 1px; font-size: 11.5px; line-height: 1.4; min-width: 0; }
+  .tile-platforms .plat-item { display: block; white-space: normal; overflow-wrap: anywhere; }
+  .tile-platforms .plat-sep { display: none; }
+
   .chart-main { height: 260px; }
   .chart-panel { padding: 14px 12px 12px; }
   .panel { padding: 14px; }
